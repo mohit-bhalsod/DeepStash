@@ -7,6 +7,7 @@ defmodule Stash.Items.Item do
 
   @kinds ~w(link file note)
   @statuses ~w(pending ready failed)
+  @media_statuses ~w(available queued downloading downloaded failed)
 
   schema "items" do
     field :kind, :string
@@ -27,6 +28,12 @@ defmodule Stash.Items.Item do
     field :mime_type, :string
     field :size, :integer
     field :sha256, :string
+
+    # Video/audio found behind a link by yt-dlp. `file_*` fields above hold the
+    # downloaded copy once `media_status` is "downloaded".
+    field :media, :map
+    field :media_status, :string
+    field :media_error, :string
 
     # Highlighted search excerpt, only set by search queries.
     field :snippet, :string, virtual: true
@@ -54,11 +61,15 @@ defmodule Stash.Items.Item do
       :original_filename,
       :mime_type,
       :size,
-      :sha256
+      :sha256,
+      :media,
+      :media_status,
+      :media_error
     ])
     |> validate_required([:kind, :status])
     |> validate_inclusion(:kind, @kinds)
     |> validate_inclusion(:status, @statuses)
+    |> validate_inclusion(:media_status, @media_statuses)
     |> validate_kind()
     |> unique_constraint(:url, message: "is already saved")
     |> unique_constraint(:sha256, message: "this file is already saved")

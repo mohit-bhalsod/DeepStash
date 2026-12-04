@@ -26,6 +26,12 @@ if vault_dir = System.get_env("STASH_VAULT_DIR") do
   config :stash, :vault_dir, vault_dir
 end
 
+# Apache Tika server for Word, Excel, PowerPoint, EPUB… (see docker-compose.yml).
+# Optional: without it those files are saved but their text isn't searchable.
+if config_env() != :test do
+  config :stash, Stash.Extract, tika_url: System.get_env("TIKA_URL")
+end
+
 if config_env() == :dev do
   # Reload browser tabs when matching files change.
   config :stash, StashWeb.Endpoint,

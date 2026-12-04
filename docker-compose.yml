@@ -1,0 +1,13 @@
+# Optional helper services for Stash.
+#
+#   docker compose up -d tika
+#   TIKA_URL=http://localhost:9998 mix phx.server
+#
+# Apache Tika reads text out of Word, Excel, PowerPoint, OpenDocument, EPUB,
+# RTF and e-mail files so they become searchable.
+services:
+  tika:
+    image: apache/tika:3.2.3.0
+    ports:
+      - "127.0.0.1:9998:9998"
+    restart: unless-stopped

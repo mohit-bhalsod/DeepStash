@@ -4,8 +4,11 @@ defmodule Stash.Items do
   """
   import Ecto.Query
 
-  alias Stash.{Links, Repo, Vault}
+  require Logger
+
+  alias Stash.{Extract, Repo, Vault}
   alias Stash.Items.Item
+  alias Stash.Workers.{DownloadMedia, ExtractText, FetchLink, ProbeMedia}
 
   @topic "items"
   # Largest text file whose contents are copied into the search index.
@@ -22,9 +25,15 @@ defmodule Stash.Items do
 
   defp broadcast(result, _event), do: result
 
+  @doc "Tells open pages how far a media download has got."
+  def broadcast_progress(id, pct) do
+    Phoenix.PubSub.broadcast(Stash.PubSub, @topic, {:media_progress, id, pct})
+  end
+
   ## Reading
 
   def get_item!(id), do: Repo.get!(Item, id)
+  def get_item(id), do: Repo.get(Item, id)
 
   @doc """
   Lists items, newest first, or by relevance when searching.
@@ -172,7 +181,7 @@ defmodule Stash.Items do
         |> Repo.insert()
         |> broadcast(:item_saved)
         |> tap(fn
-          {:ok, item} -> Links.enrich_later(item)
+          {:ok, item} -> enqueue(FetchLink, item)
           _ -> :ok
         end)
     end
@@ -194,11 +203,13 @@ defmodule Stash.Items do
       nil ->
         %{size: size} = File.stat!(source)
         mime = detect_mime(filename, mime_type)
+        extract? = Extract.extractable?(mime)
 
         with {:ok, relative} <- Vault.store(source, filename, sha) do
           %Item{}
           |> Item.changeset(%{
             kind: "file",
+            status: if(extract?, do: "pending", else: "ready"),
             title: filename,
             original_filename: filename,
             mime_type: mime,
@@ -211,7 +222,7 @@ defmodule Stash.Items do
           |> Repo.insert()
           |> tap(fn
             {:error, _} -> Vault.delete(relative)
-            _ -> :ok
+            {:ok, item} -> if extract?, do: enqueue(ExtractText, item)
           end)
           |> broadcast(:item_saved)
         end
@@ -242,7 +253,7 @@ defmodule Stash.Items do
     |> broadcast(:item_saved)
   end
 
-  @doc "Stores metadata fetched for a link."
+  @doc "Stores what background work learned about an item."
   def update_metadata(%Item{} = item, attrs) do
     item
     |> Item.changeset(attrs)
@@ -250,17 +261,122 @@ defmodule Stash.Items do
     |> broadcast(:item_saved)
   end
 
-  @doc "Fetches a link's metadata again."
-  def refresh_link(%Item{kind: "link"} = item) do
+  @doc "Runs an item's background work again: refetch a link, re-read a file."
+  def retry(%Item{kind: "link"} = item) do
     with {:ok, item} <- update_metadata(item, %{status: "pending", error: nil}) do
-      Links.enrich_later(item)
+      enqueue(FetchLink, item)
       {:ok, item}
     end
   end
 
+  def retry(%Item{kind: "file"} = item) do
+    with {:ok, item} <- update_metadata(item, %{status: "pending", error: nil}) do
+      enqueue(ExtractText, item)
+      {:ok, item}
+    end
+  end
+
+  @doc "Queues a check for video/audio behind a link."
+  def check_media(%Item{kind: "link"} = item), do: enqueue(ProbeMedia, item)
+
+  @doc "Queues a download of a link's video/audio."
+  def download_media(%Item{kind: "link", media_status: status} = item)
+      when status in ["available", "failed"] do
+    with {:ok, item} <- update_metadata(item, %{media_status: "queued", media_error: nil}) do
+      enqueue(DownloadMedia, item)
+      {:ok, item}
+    end
+  end
+
+  def download_media(%Item{}), do: {:error, :not_downloadable}
+
+  @doc """
+  Stores a downloaded media file in the vault and attaches it to its link.
+  """
+  def attach_media_file(%Item{kind: "link"} = item, path) do
+    sha = Vault.sha256(path)
+
+    case Repo.get_by(Item, sha256: sha) do
+      %Item{id: id} when id != item.id ->
+        {:error, "this file is already saved as another item"}
+
+      _ ->
+        %{size: size} = File.stat!(path)
+        filename = (item.media["title"] || item.title) <> Path.extname(path)
+
+        with {:ok, relative} <- Vault.store(path, filename, sha) do
+          old = item.file_path
+
+          item
+          |> Item.changeset(%{
+            file_path: relative,
+            original_filename: Vault.safe_name(filename),
+            mime_type: MIME.from_path(path),
+            size: size,
+            sha256: sha,
+            media_status: "downloaded",
+            media_error: nil
+          })
+          |> Repo.update()
+          |> tap(fn
+            {:ok, _} -> if old && old != relative, do: Vault.delete(old)
+            {:error, _} -> Vault.delete(relative)
+          end)
+          |> broadcast(:item_saved)
+        end
+    end
+  end
+
+  defp enqueue(worker, %Item{id: id}) do
+    case %{id: id} |> worker.new() |> Oban.insert() do
+      {:ok, _job} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.error("Could not queue #{inspect(worker)} for item #{id}: #{inspect(reason)}")
+    end
+  end
+
+  @doc """
+  Queues work for items that need it, e.g. after an upgrade adds a feature or
+  after a restart interrupted something. Safe to run repeatedly: duplicate jobs
+  are not created.
+  """
+  def backfill do
+    # Links left waiting (milestone 1 fetched in plain tasks that didn't survive restarts)
+    from(i in Item, where: i.kind == "link" and i.status == "pending")
+    |> Repo.all()
+    |> Enum.each(&enqueue(FetchLink, &1))
+
+    # Links never checked for video. The SQLite adapter may store a nil map as
+    # the JSON text 'null' rather than SQL NULL, so match both.
+    from(i in Item,
+      where:
+        i.kind == "link" and i.status != "pending" and
+          (is_nil(i.media) or fragment("? = 'null'", i.media))
+    )
+    |> Repo.all()
+    |> Enum.each(&enqueue(ProbeMedia, &1))
+
+    # Files whose text was never extracted
+    from(i in Item, where: i.kind == "file" and is_nil(i.body) and i.status != "failed")
+    |> Repo.all()
+    |> Enum.filter(&Extract.extractable?(&1.mime_type))
+    |> Enum.each(fn item ->
+      {:ok, item} = update_metadata(item, %{status: "pending"})
+      enqueue(ExtractText, item)
+    end)
+
+    # Downloads cut off by a restart
+    from(i in Item, where: i.media_status == "downloading")
+    |> Repo.update_all(set: [media_status: "failed", media_error: "Interrupted. Try again."])
+
+    :ok
+  end
+
   ## Deleting
 
-  @doc "Deletes an item and, for files, its copy in the vault."
+  @doc "Deletes an item and its copy in the vault (files and downloaded media)."
   def delete_item(%Item{} = item) do
     with {:ok, item} <- Repo.delete(item) do
       Vault.delete(item.file_path)

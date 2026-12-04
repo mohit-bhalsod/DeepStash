@@ -18,6 +18,7 @@ defmodule StashWeb.ItemsLive do
      |> assign(:upload_form, to_form(%{}, as: :upload))
      |> assign(:editing_id, nil)
      |> assign(:tags_form, nil)
+     |> assign(:progress, %{})
      |> allow_upload(:files,
        accept: :any,
        max_entries: 20,
@@ -112,8 +113,15 @@ defmodule StashWeb.ItemsLive do
   end
 
   def handle_event("retry", %{"id" => id}, socket) do
-    {:ok, _} = id |> Items.get_item!() |> Items.refresh_link()
+    {:ok, _} = id |> Items.get_item!() |> Items.retry()
     {:noreply, load_items(socket)}
+  end
+
+  def handle_event("download_media", %{"id" => id}, socket) do
+    case id |> Items.get_item!() |> Items.download_media() do
+      {:ok, _item} -> {:noreply, load_items(socket)}
+      {:error, _} -> {:noreply, put_flash(socket, :error, "That download is already running.")}
+    end
   end
 
   def handle_event("delete", %{"id" => id}, socket) do
@@ -158,6 +166,16 @@ defmodule StashWeb.ItemsLive do
   @impl true
   def handle_info({event, %Item{}}, socket) when event in [:item_saved, :item_deleted] do
     {:noreply, load_items(socket)}
+  end
+
+  # Re-insert only the downloading item so its progress bar moves.
+  def handle_info({:media_progress, id, pct}, socket) do
+    socket = update(socket, :progress, &Map.put(&1, id, pct))
+
+    case Items.get_item(id) do
+      %Item{} = item -> {:noreply, stream_insert(socket, :items, item)}
+      nil -> {:noreply, socket}
+    end
   end
 
   ## Page
@@ -314,6 +332,7 @@ defmodule StashWeb.ItemsLive do
             item={item}
             filters={@filters}
             tags_form={if(@editing_id == item.id, do: @tags_form)}
+            progress={@progress[item.id]}
           />
         </div>
       </div>
@@ -349,19 +368,21 @@ defmodule StashWeb.ItemsLive do
   attr :item, Item, required: true
   attr :filters, :map, required: true
   attr :tags_form, :any, default: nil
+  attr :progress, :integer, default: nil
 
   defp item_card(assigns) do
     ~H"""
     <article id={@id} class="group flex gap-4 py-4">
       <div class="grid size-10 shrink-0 place-items-center overflow-hidden rounded-lg bg-base-200 text-base-content/60">
         <img
-          :if={thumbnail?(@item)}
-          src={~p"/items/#{@item.id}/file"}
+          :if={thumbnail_src(@item)}
+          src={thumbnail_src(@item)}
           alt=""
           loading="lazy"
+          referrerpolicy="no-referrer"
           class="size-10 object-cover"
         />
-        <.icon :if={!thumbnail?(@item)} name={icon_for(@item)} class="size-5" />
+        <.icon :if={!thumbnail_src(@item)} name={icon_for(@item)} class="size-5" />
       </div>
 
       <div class="min-w-0 flex-1 space-y-1">
@@ -381,12 +402,12 @@ defmodule StashWeb.ItemsLive do
 
           <div class="flex shrink-0 items-center gap-1 transition sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
             <button
-              :if={@item.kind == "link" && @item.status == "failed"}
+              :if={@item.status == "failed"}
               type="button"
               id={"retry-#{@item.id}"}
               phx-click="retry"
               phx-value-id={@item.id}
-              title="Fetch again"
+              title={if(@item.kind == "link", do: "Fetch again", else: "Read text again")}
               class="rounded p-1.5 text-base-content/50 hover:bg-base-200 hover:text-base-content"
             >
               <.icon name="hero-arrow-path" class="size-4" />
@@ -425,12 +446,20 @@ defmodule StashWeb.ItemsLive do
             {relative_time(@item.inserted_at)}
           </time>
           <span :if={@item.status == "pending"} class="inline-flex items-center gap-1 text-info">
-            <.icon name="hero-arrow-path" class="size-3 motion-safe:animate-spin" /> Fetching details
+            <.icon name="hero-arrow-path" class="size-3 motion-safe:animate-spin" />
+            {if(@item.kind == "link", do: "Fetching details", else: "Reading text")}
           </span>
-          <span :if={@item.status == "failed"} class="text-error" title={@item.error}>
-            Couldn't fetch details
+          <span
+            :if={@item.status == "failed"}
+            id={"error-#{@item.id}"}
+            class="text-error"
+            title={@item.error}
+          >
+            {if(@item.kind == "link", do: "Couldn't fetch details", else: "Couldn't read text")}: {@item.error}
           </span>
         </p>
+
+        <.media_row :if={@item.media_status} item={@item} progress={@progress} />
 
         <p :if={@item.snippet} class="line-clamp-3 text-sm text-base-content/75">
           <%= for {kind, text} <- highlight(@item.snippet) do %>
@@ -491,6 +520,66 @@ defmodule StashWeb.ItemsLive do
         </div>
       </div>
     </article>
+    """
+  end
+
+  attr :item, Item, required: true
+  attr :progress, :integer, default: nil
+
+  # Download controls for links that have video/audio behind them.
+  defp media_row(assigns) do
+    ~H"""
+    <div id={"media-#{@item.id}"} class="flex flex-wrap items-center gap-2 pt-1 text-sm">
+      <%= case @item.media_status do %>
+        <% status when status in ["available", "failed"] -> %>
+          <button
+            type="button"
+            id={"download-#{@item.id}"}
+            phx-click="download_media"
+            phx-value-id={@item.id}
+            class="inline-flex items-center gap-1.5 rounded-field border border-base-300 px-2.5 py-1 font-medium text-base-content/80 transition hover:border-primary hover:text-base-content active:scale-[0.98]"
+          >
+            <.icon name="hero-arrow-down-tray" class="size-4" />
+            {if(status == "failed", do: "Try download again", else: "Download #{media_kind(@item)}")}
+          </button>
+          <span :if={@item.media["filesize"]} class="text-xs text-base-content/55">
+            about {format_size(@item.media["filesize"])}
+          </span>
+          <span :if={status == "failed"} class="text-xs text-error" title={@item.media_error}>
+            {@item.media_error}
+          </span>
+        <% "queued" -> %>
+          <span class="inline-flex items-center gap-1.5 text-xs text-base-content/60">
+            <.icon name="hero-clock" class="size-4" /> Waiting to download
+          </span>
+        <% "downloading" -> %>
+          <div
+            class="flex min-w-48 flex-1 items-center gap-2"
+            role="progressbar"
+            aria-valuenow={@progress || 0}
+          >
+            <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-base-200">
+              <div
+                class="h-full bg-primary transition-[width] duration-300"
+                style={"width: #{@progress || 0}%"}
+              />
+            </div>
+            <span class="min-w-10 text-right text-xs tabular-nums text-base-content/60">
+              {if(@progress == 100, do: "Finishing", else: "#{@progress || 0}%")}
+            </span>
+          </div>
+        <% "downloaded" -> %>
+          <a
+            id={"play-#{@item.id}"}
+            href={~p"/items/#{@item.id}/file"}
+            target="_blank"
+            class="inline-flex items-center gap-1.5 rounded-field bg-primary/10 px-2.5 py-1 font-medium text-base-content transition hover:bg-primary/20"
+          >
+            <.icon name="hero-play" class="size-4" /> Play saved {media_kind(@item)}
+          </a>
+          <span class="text-xs text-base-content/55">{format_size(@item.size)} in your vault</span>
+      <% end %>
+    </div>
     """
   end
 
@@ -558,10 +647,18 @@ defmodule StashWeb.ItemsLive do
   defp href(%Item{kind: "file", id: id}), do: ~p"/items/#{id}/file"
   defp href(_), do: nil
 
-  defp thumbnail?(%Item{kind: "file", mime_type: "image/svg+xml"}), do: false
-  defp thumbnail?(%Item{kind: "file", mime_type: "image/" <> _}), do: true
-  defp thumbnail?(_), do: false
+  defp thumbnail_src(%Item{kind: "file", mime_type: "image/svg+xml"}), do: nil
 
+  defp thumbnail_src(%Item{kind: "file", mime_type: "image/" <> _, id: id}),
+    do: ~p"/items/#{id}/file"
+
+  defp thumbnail_src(%Item{kind: "link", media: %{"thumbnail" => "https://" <> _ = url}}),
+    do: url
+
+  defp thumbnail_src(_), do: nil
+
+  defp icon_for(%Item{kind: "link", media: %{"kind" => "video"}}), do: "hero-film"
+  defp icon_for(%Item{kind: "link", media: %{"kind" => "audio"}}), do: "hero-musical-note"
   defp icon_for(%Item{kind: "link"}), do: "hero-link"
   defp icon_for(%Item{kind: "note"}), do: "hero-pencil-square"
   defp icon_for(%Item{mime_type: "image/" <> _}), do: "hero-photo"
@@ -580,11 +677,20 @@ defmodule StashWeb.ItemsLive do
 
   defp icon_for(_), do: "hero-document"
 
-  defp source(%Item{kind: "link", url: url, site_name: site}) do
+  defp source(%Item{kind: "link", url: url, site_name: site, media: media}) do
     host =
       url |> URI.parse() |> Map.get(:host, "") |> to_string() |> String.replace_prefix("www.", "")
 
-    if site && !String.contains?(String.downcase(site), host), do: "#{site} · #{host}", else: host
+    place =
+      if site && !String.contains?(String.downcase(site), host),
+        do: "#{site} · #{host}",
+        else: host
+
+    media = media || %{}
+
+    [place, media["uploader"], format_duration(media["duration"])]
+    |> Enum.reject(&(&1 in [nil, ""]))
+    |> Enum.join(" · ")
   end
 
   defp source(%Item{kind: "file"} = item), do: "#{file_type(item)} · #{format_size(item.size)}"
@@ -622,6 +728,18 @@ defmodule StashWeb.ItemsLive do
 
     Enum.reject([{:text, first} | parts], fn {_, text} -> text == "" end)
   end
+
+  defp media_kind(%Item{media: %{"kind" => "audio"}}), do: "audio"
+  defp media_kind(_), do: "video"
+
+  defp format_duration(seconds) when is_number(seconds) and seconds > 0 do
+    total = round(seconds)
+    {h, m, s} = {div(total, 3600), div(rem(total, 3600), 60), rem(total, 60)}
+    pad = &String.pad_leading(Integer.to_string(&1), 2, "0")
+    if h > 0, do: "#{h}:#{pad.(m)}:#{pad.(s)}", else: "#{m}:#{pad.(s)}"
+  end
+
+  defp format_duration(_), do: nil
 
   defp format_size(nil), do: ""
   defp format_size(bytes) when bytes < 1024, do: "#{bytes} B"

@@ -14,6 +14,20 @@ config :stash,
 # Where saved files are copied to. Override with STASH_VAULT_DIR (see runtime.exs).
 config :stash, :vault_dir, Path.expand("../vault", __DIR__)
 
+# Background jobs, stored in the same SQLite database.
+#   default: fetching link details
+#   extract: reading text out of PDFs, Office files and images
+#   media:   checking links for video and downloading it (one at a time)
+config :stash, Oban,
+  engine: Oban.Engines.Lite,
+  repo: Stash.Repo,
+  queues: [default: 5, extract: 2, media: 1],
+  plugins: [{Oban.Plugins.Pruner, max_age: 7 * 24 * 60 * 60}]
+
+# External programs. Each may be a name on PATH or a full path.
+config :stash, Stash.Tools,
+  paths: [yt_dlp: "yt-dlp", pdftotext: "pdftotext", tesseract: "tesseract"]
+
 # Configure the endpoint
 config :stash, StashWeb.Endpoint,
   url: [host: "localhost"],

@@ -1,40 +1,11 @@
 defmodule Stash.Links do
   @moduledoc """
-  Fetches a saved link and fills in its title, description and page text.
+  Fetches a link's page and pulls out its title, description and page text.
+  Run from `Stash.Workers.FetchLink`.
   """
-  require Logger
-
-  alias Stash.Items
-  alias Stash.Items.Item
 
   # Page text kept for search, in characters.
   @max_text 200_000
-
-  @doc """
-  Fetches metadata for a link in the background (inline when configured with
-  `async: false`, as in tests). The result is broadcast like any other update.
-  """
-  def enrich_later(%Item{} = item) do
-    if config(:async, true) do
-      Task.Supervisor.start_child(Stash.TaskSupervisor, fn -> enrich(item) end)
-      :ok
-    else
-      enrich(item)
-      :ok
-    end
-  end
-
-  @doc "Fetches metadata for a link now and stores it on the item."
-  def enrich(%Item{url: url} = item) do
-    case fetch_metadata(url) do
-      {:ok, meta} ->
-        Items.update_metadata(item, Map.merge(meta, %{status: "ready", error: nil}))
-
-      {:error, reason} ->
-        Logger.info("Could not fetch #{url}: #{reason}")
-        Items.update_metadata(item, %{status: "failed", error: reason})
-    end
-  end
 
   @doc "Downloads `url` and returns what could be learned about it."
   def fetch_metadata(url) do

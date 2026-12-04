@@ -12,7 +12,8 @@ defmodule StashWeb.FileController do
 
   def show(conn, %{"id" => id}) do
     case Items.get_item!(id) do
-      %Item{kind: "file", file_path: relative} = item when is_binary(relative) ->
+      # Saved files, and links whose video/audio was downloaded
+      %Item{file_path: relative} = item when is_binary(relative) ->
         path = Vault.path(relative)
 
         if File.regular?(path) do
@@ -26,7 +27,7 @@ defmodule StashWeb.FileController do
         end
 
       _ ->
-        send_resp(conn, 404, "Not a file")
+        send_resp(conn, 404, "No saved file for this item")
     end
   end
 

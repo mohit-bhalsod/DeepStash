@@ -14,8 +14,13 @@ defmodule Stash.Application do
        repos: Application.fetch_env!(:stash, :ecto_repos), skip: skip_migrations?()},
       {DNSCluster, query: Application.get_env(:stash, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Stash.PubSub},
-      # Background work such as fetching link metadata
-      {Task.Supervisor, name: Stash.TaskSupervisor},
+      # Background jobs: fetching links, extracting text, downloading media
+      {Oban, Application.fetch_env!(:stash, Oban)},
+      # Queue work for items saved before a feature existed (e.g. text extraction)
+      {Task,
+       fn ->
+         if Application.get_env(:stash, :backfill_on_start, true), do: Stash.Items.backfill()
+       end},
       # Start to serve requests, typically the last entry
       StashWeb.Endpoint
     ]

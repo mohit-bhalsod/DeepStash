@@ -20,10 +20,21 @@ config :stash, StashWeb.Endpoint,
 # Keep test files out of the real vault
 config :stash, :vault_dir, Path.expand("../tmp/test_vault", __DIR__)
 
-# Fetch link metadata inline, against Req.Test stubs instead of the network
-config :stash, Stash.Links,
-  async: false,
-  req_options: [plug: {Req.Test, Stash.Links}, retry: false]
+# Run background jobs inline, in the calling process
+config :stash, Oban, testing: :inline
+config :stash, :backfill_on_start, false
+
+# Fetch link metadata against Req.Test stubs instead of the network
+config :stash, Stash.Links, req_options: [plug: {Req.Test, Stash.Links}, retry: false]
+config :stash, Stash.Extract, req_options: [plug: {Req.Test, Stash.Extract}, retry: false]
+
+# Stand-ins for yt-dlp, pdftotext and tesseract (see test/support/bin)
+config :stash, Stash.Tools,
+  paths: [
+    yt_dlp: Path.expand("../test/support/bin/yt-dlp", __DIR__),
+    pdftotext: Path.expand("../test/support/bin/pdftotext", __DIR__),
+    tesseract: Path.expand("../test/support/bin/tesseract", __DIR__)
+  ]
 
 # In test we don't send emails
 config :stash, Stash.Mailer, adapter: Swoosh.Adapters.Test

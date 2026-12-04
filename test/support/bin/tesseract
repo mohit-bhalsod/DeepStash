@@ -1,0 +1,5 @@
+#!/bin/bash
+# Test stand-in for tesseract: "reads" the image file's contents.
+# Called as: tesseract <file> stdout -l <langs>
+echo "OCR text:"
+cat "$1"

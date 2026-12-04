@@ -1,0 +1,31 @@
+#!/bin/bash
+# Test stand-in for yt-dlp.
+#   URLs containing "video" are videos, others are unsupported.
+#   Downloads of URLs containing "broken" fail.
+url="${@: -1}"
+
+if [[ " $* " == *" -J "* ]]; then
+  if [[ "$url" == *video* ]]; then
+    echo '{"_type":"video","title":"A Test Video","description":"The description from the video itself","duration":125,"uploader":"Test Channel","thumbnail":"https://example.com/thumb.jpg","extractor_key":"Fake","filesize_approx":2048,"formats":[{"vcodec":"avc1","acodec":"mp4a"}]}'
+    exit 0
+  fi
+  echo "ERROR: Unsupported URL: $url" >&2
+  exit 1
+fi
+
+if [[ "$url" == *broken* ]]; then
+  echo "ERROR: Video unavailable"
+  exit 1
+fi
+
+out=""
+prev=""
+for arg in "$@"; do
+  if [[ "$prev" == "-o" ]]; then out="$arg"; fi
+  prev="$arg"
+done
+
+file="$(dirname "$out")/media.mp4"
+for pct in 10.0 55.5 100.0; do echo "STASH-PROGRESS  ${pct}%"; done
+printf 'fake video bytes for %s' "$url" > "$file"
+echo "STASH-FILE $file"

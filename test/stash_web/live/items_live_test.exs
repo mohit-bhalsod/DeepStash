@@ -140,6 +140,31 @@ defmodule StashWeb.ItemsLiveTest do
     assert has_element?(view, "#items-#{note.id}")
   end
 
+  test "downloads a video from a link", %{conn: conn} do
+    stub_page(page_html("Video page"))
+    {:ok, link} = Items.create_link("https://example.com/video/9")
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "#download-#{link.id}")
+    view |> element("#download-#{link.id}") |> render_click()
+
+    assert has_element?(view, "#play-#{link.id}")
+    conn = get(conn, ~p"/items/#{link.id}/file")
+    assert response(conn, 200) =~ "fake video bytes"
+  end
+
+  test "shows why a file's text couldn't be read and retries it", %{conn: conn} do
+    {:ok, item} = Items.create_file(tmp_file("x.pdf", "BROKEN"), "x.pdf")
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "#error-#{item.id}", "pdftotext failed")
+    File.write!(Vault.path(Items.get_item!(item.id).file_path), "readable now")
+
+    view |> element("#retry-#{item.id}") |> render_click()
+    refute has_element?(view, "#error-#{item.id}")
+    assert Items.get_item!(item.id).body =~ "readable now"
+  end
+
   test "url? recognizes bare domains but not filenames" do
     alias StashWeb.ItemsLive
     assert ItemsLive.url?("https://example.com/a b") == false

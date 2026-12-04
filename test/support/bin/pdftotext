@@ -1,0 +1,10 @@
+#!/bin/bash
+# Test stand-in for pdftotext: prints the "PDF" file's contents.
+# Called as: pdftotext -enc UTF-8 -q <file> -
+file="${@: -2:1}"
+if grep -q BROKEN "$file"; then
+  echo "Syntax Error: broken PDF" >&2
+  exit 1
+fi
+echo "PDF text:"
+cat "$file"
