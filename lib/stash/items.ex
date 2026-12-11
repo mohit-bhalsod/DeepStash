@@ -160,10 +160,14 @@ defmodule Stash.Items do
   @doc """
   Saves a link and fetches its title and description in the background.
 
+  Options: `:title`, shown until the page's own title has been fetched (and
+  kept when the page has none), e.g. the tab title sent by the extension.
+
   Returns `{:error, {:duplicate, item}}` when the URL is already saved.
   """
-  def create_link(url, tags \\ []) do
+  def create_link(url, tags \\ [], opts \\ []) do
     url = normalize_url(url)
+    title = opts |> Keyword.get(:title) |> clean_title()
 
     case Repo.get_by(Item, url: url) do
       %Item{} = existing ->
@@ -174,7 +178,7 @@ defmodule Stash.Items do
         |> Item.changeset(%{
           kind: "link",
           url: url,
-          title: url,
+          title: title || url,
           status: "pending",
           tags: normalize_tags(tags)
         })
@@ -406,6 +410,15 @@ defmodule Stash.Items do
   end
 
   def normalize_tags(_), do: []
+
+  defp clean_title(title) when is_binary(title) do
+    case title |> String.trim() |> String.slice(0, 500) do
+      "" -> nil
+      title -> title
+    end
+  end
+
+  defp clean_title(_), do: nil
 
   @doc "Adds `https://` when the scheme is missing and trims whitespace."
   def normalize_url(url) do

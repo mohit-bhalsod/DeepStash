@@ -32,6 +32,7 @@ defmodule StashWeb.Layouts do
     doc: "the current [scope](https://phoenix.hexdocs.pm/scopes.html)"
 
   slot :inner_block, required: true
+  slot :actions, doc: "buttons shown in the header, before the theme toggle"
 
   def app(assigns) do
     ~H"""
@@ -42,7 +43,10 @@ defmodule StashWeb.Layouts do
         </span>
         Stash
       </.link>
-      <.theme_toggle />
+      <div class="flex items-center gap-2">
+        {render_slot(@actions)}
+        <.theme_toggle />
+      </div>
     </header>
 
     <main class="px-4 py-8 sm:px-6">

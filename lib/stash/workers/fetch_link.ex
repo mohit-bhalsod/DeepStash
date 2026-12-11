@@ -16,6 +16,8 @@ defmodule Stash.Workers.FetchLink do
     with %Item{kind: "link"} = item <- Items.get_item(id) do
       case Links.fetch_metadata(item.url) do
         {:ok, meta} ->
+          meta = keep_given_title(meta, item)
+
           {:ok, item} =
             Items.update_metadata(item, Map.merge(meta, %{status: "ready", error: nil}))
 
@@ -34,6 +36,13 @@ defmodule Stash.Workers.FetchLink do
       _ -> :ok
     end
   end
+
+  # A page without a title falls back to its URL; a title sent along with the
+  # link (e.g. by the browser extension) is better than that.
+  defp keep_given_title(%{title: url} = meta, %Item{url: url, title: given}) when given != url,
+    do: Map.delete(meta, :title)
+
+  defp keep_given_title(meta, _item), do: meta
 
   # Links straight to a PDF, ZIP… can't be video pages.
   defp maybe_probe(item, meta) do

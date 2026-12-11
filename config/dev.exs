@@ -14,9 +14,16 @@ config :stash, Stash.Repo,
 # watchers to your application. For example, we can use it
 # to bundle .js and .css sources.
 config :stash, StashWeb.Endpoint,
-  # Binding to loopback ipv4 address prevents access from other machines.
-  # Change to `ip: {0, 0, 0, 0}` to allow access from other machines.
-  http: [ip: {127, 0, 0, 1}],
+  # Listen on all interfaces so phones on the same network can connect.
+  # Other devices still need the access key (see StashWeb.Plugs.RequireAccess);
+  # set STASH_LOCAL_ONLY=1 to accept connections from this computer only.
+  http: [
+    ip:
+      if(System.get_env("STASH_LOCAL_ONLY") in ["1", "true"],
+        do: {127, 0, 0, 1},
+        else: {0, 0, 0, 0}
+      )
+  ],
   check_origin: false,
   code_reloader: true,
   debug_errors: true,

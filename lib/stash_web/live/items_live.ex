@@ -4,8 +4,9 @@ defmodule StashWeb.ItemsLive do
   """
   use StashWeb, :live_view
 
-  alias Stash.Items
+  alias Stash.{AccessKey, Capture, Items}
   alias Stash.Items.Item
+  alias StashWeb.{Network, QRCode}
 
   @impl true
   def mount(_params, _session, socket) do
@@ -19,6 +20,7 @@ defmodule StashWeb.ItemsLive do
      |> assign(:editing_id, nil)
      |> assign(:tags_form, nil)
      |> assign(:progress, %{})
+     |> assign(:phone, nil)
      |> allow_upload(:files,
        accept: :any,
        max_entries: 20,
@@ -56,16 +58,7 @@ defmodule StashWeb.ItemsLive do
 
   @impl true
   def handle_event("capture", %{"capture" => %{"text" => text}}, socket) do
-    {content, tags} = parse_capture(text)
-
-    result =
-      cond do
-        content == "" -> {:error, :empty}
-        url?(content) -> Items.create_link(content, tags)
-        true -> Items.create_note(content, tags)
-      end
-
-    case result do
+    case Capture.save(text) do
       {:ok, _item} ->
         {:noreply,
          socket
@@ -129,6 +122,33 @@ defmodule StashWeb.ItemsLive do
     {:noreply, load_items(socket)}
   end
 
+  ## Opening Stash on a phone
+
+  def handle_event("open_phone", _params, socket) do
+    {:noreply, assign(socket, :phone, phone_dialog(Network.phone_access(), nil))}
+  end
+
+  def handle_event("close_phone", _params, socket), do: {:noreply, assign(socket, :phone, nil)}
+
+  def handle_event("pick_address", %{"address" => address}, socket) do
+    %{phone: phone} = socket.assigns
+
+    if phone && address in phone.access.addresses do
+      {:noreply, assign(socket, :phone, phone_dialog(phone.access, address))}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("reset_key", _params, socket) do
+    AccessKey.reset()
+
+    {:noreply,
+     socket
+     |> assign(:phone, phone_dialog(Network.phone_access(), nil))
+     |> put_flash(:info, "New access key made. Scan the code again on your phone.")}
+  end
+
   ## Uploads and live updates
 
   defp handle_progress(:files, entry, socket) do
@@ -178,12 +198,44 @@ defmodule StashWeb.ItemsLive do
     end
   end
 
+  # Everything the phone dialog shows. `address` picks one of several
+  # network addresses; the first (most likely) is used otherwise.
+  defp phone_dialog(access, address) do
+    key = AccessKey.get()
+    address = address || List.first(access.addresses)
+
+    {qr, base_url} =
+      if address && is_nil(access.problem) do
+        {:ok, code} = QRCode.encode(Network.phone_url(address, access.port, key))
+        {QRCode.to_svg(code), "http://#{address}:#{access.port}"}
+      else
+        {nil, nil}
+      end
+
+    %{access: access, address: address, qr: qr, base_url: base_url, key: key}
+  end
+
   ## Page
 
   @impl true
   def render(assigns) do
     ~H"""
     <Layouts.app flash={@flash}>
+      <:actions>
+        <button
+          type="button"
+          id="phone-button"
+          phx-click="open_phone"
+          title="Open on your phone"
+          aria-label="Open on your phone"
+          class="grid size-9 cursor-pointer place-items-center rounded-full text-base-content/60 transition hover:bg-base-200 hover:text-base-content active:scale-95"
+        >
+          <.icon name="hero-qr-code" class="size-5" />
+        </button>
+      </:actions>
+
+      <.phone_dialog :if={@phone} phone={@phone} />
+
       <div
         id="stash"
         phx-drop-target={@uploads.files.ref}
@@ -583,44 +635,185 @@ defmodule StashWeb.ItemsLive do
     """
   end
 
+  attr :phone, :map, required: true
+
+  defp phone_dialog(assigns) do
+    ~H"""
+    <div
+      id="phone-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="phone-dialog-title"
+      phx-window-keydown="close_phone"
+      phx-key="Escape"
+      class="fixed inset-0 z-50 flex items-end justify-center p-4 sm:items-center"
+    >
+      <div
+        class="absolute inset-0 bg-base-content/25 backdrop-blur-[2px]"
+        phx-click="close_phone"
+        phx-mounted={JS.transition({"ease-out duration-200", "opacity-0", "opacity-100"})}
+        aria-hidden="true"
+      />
+      <div
+        class="relative w-full max-w-sm rounded-box border border-base-300 bg-base-100 p-6 shadow-2xl"
+        phx-mounted={
+          JS.transition(
+            {"ease-out duration-200", "opacity-0 translate-y-3 sm:scale-95",
+             "opacity-100 translate-y-0 sm:scale-100"}
+          )
+        }
+      >
+        <div class="flex items-start justify-between gap-4">
+          <div>
+            <h2 id="phone-dialog-title" class="text-lg font-semibold tracking-tight">
+              Open on your phone
+            </h2>
+            <p class="text-sm text-base-content/60">
+              Scan with your phone's camera to start using Stash there.
+            </p>
+          </div>
+          <button
+            type="button"
+            id="phone-dialog-close"
+            phx-click="close_phone"
+            aria-label="Close"
+            class="-m-1.5 cursor-pointer rounded-full p-1.5 text-base-content/50 transition hover:bg-base-200 hover:text-base-content"
+          >
+            <.icon name="hero-x-mark" class="size-5" />
+          </button>
+        </div>
+
+        <%= if @phone.qr do %>
+          <div
+            id="phone-qr"
+            class="mx-auto mt-5 w-56 overflow-hidden rounded-xl bg-white p-1 shadow-sm ring-1 ring-base-300"
+          >
+            {Phoenix.HTML.raw(@phone.qr)}
+          </div>
+          <p id="phone-url" class="mt-3 text-center font-mono text-sm text-base-content/70">
+            {@phone.base_url}
+          </p>
+          <div
+            :if={length(@phone.access.addresses) > 1}
+            id="phone-addresses"
+            class="mt-2 flex flex-wrap justify-center gap-1.5 text-xs"
+          >
+            <span class="py-1 text-base-content/50">Not working? Try</span>
+            <button
+              :for={address <- @phone.access.addresses}
+              :if={address != @phone.address}
+              type="button"
+              phx-click="pick_address"
+              phx-value-address={address}
+              class="cursor-pointer rounded-full border border-base-300 px-2.5 py-1 font-mono transition hover:border-primary"
+            >
+              {address}
+            </button>
+          </div>
+        <% else %>
+          <div
+            id="phone-problem"
+            class="mt-5 rounded-box border border-warning/40 bg-warning/10 p-4 text-sm"
+          >
+            <p class="flex items-center gap-2 font-medium">
+              <.icon name="hero-exclamation-triangle" class="size-5 shrink-0 text-warning" />
+              {problem_title(@phone.access.problem)}
+            </p>
+            <p class="mt-1.5 text-base-content/75">{problem_text(@phone.access.problem)}</p>
+          </div>
+        <% end %>
+
+        <p
+          id="phone-network-note"
+          class="mt-5 flex gap-2.5 rounded-box bg-base-200/70 p-3 text-sm text-base-content/75"
+        >
+          <.icon name="hero-wifi" class="mt-0.5 size-4 shrink-0 text-base-content/50" />
+          <span>
+            This only works if your phone and this computer are on the same network
+            (for example the same Wi-Fi).
+          </span>
+        </p>
+
+        <details id="access-key" class="group mt-4 text-sm">
+          <summary class="flex cursor-pointer list-none items-center gap-1.5 text-base-content/60 transition hover:text-base-content">
+            <.icon
+              name="hero-chevron-right-mini"
+              class="size-4 transition-transform group-open:rotate-90"
+            /> Access key for the browser extension and Windows scripts
+          </summary>
+          <div class="mt-2 space-y-2">
+            <div class="flex gap-2">
+              <input
+                id="access-key-value"
+                type="text"
+                readonly
+                value={@phone.key}
+                aria-label="Access key"
+                class="min-w-0 flex-1 rounded-field border border-base-300 bg-base-200/50 px-2.5 py-1.5 font-mono text-xs outline-none focus:border-primary"
+              />
+              <button
+                type="button"
+                id="copy-access-key"
+                phx-hook=".CopyText"
+                data-target="access-key-value"
+                class="cursor-pointer rounded-field border border-base-300 px-3 py-1.5 text-xs font-medium transition hover:border-primary active:scale-95"
+              >
+                <span data-label>Copy</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              id="reset-access-key"
+              phx-click="reset_key"
+              data-confirm="Make a new key? Phones are signed out, and the extension and Windows scripts need the new key."
+              class="cursor-pointer text-xs text-base-content/50 underline-offset-2 transition hover:text-error hover:underline"
+            >
+              Make a new key
+            </button>
+          </div>
+        </details>
+      </div>
+    </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".CopyText">
+      export default {
+        mounted() {
+          this.el.addEventListener("click", async () => {
+            const input = document.getElementById(this.el.dataset.target)
+            const label = this.el.querySelector("[data-label]")
+            try {
+              await navigator.clipboard.writeText(input.value)
+            } catch (_e) {
+              // Plain http on another device: the Clipboard API isn't available
+              input.select()
+              document.execCommand("copy")
+            }
+            label.textContent = "Copied"
+            clearTimeout(this.timer)
+            this.timer = setTimeout(() => (label.textContent = "Copy"), 1500)
+          })
+        }
+      }
+    </script>
+    """
+  end
+
+  defp problem_title(:loopback_only), do: "Stash only accepts this computer"
+  defp problem_title(:wsl_nat), do: "Your phone can't reach Stash inside WSL"
+  defp problem_title(:no_network), do: "No network connection found"
+
+  defp problem_text(:loopback_only),
+    do:
+      "It was started with STASH_LOCAL_ONLY. Start it without that setting to use it on a phone."
+
+  defp problem_text(:wsl_nat),
+    do:
+      "WSL keeps its network private to Windows by default. Turn on mirrored networking " <>
+        "(see “Phone access” in the README), restart WSL, and start Stash again."
+
+  defp problem_text(:no_network),
+    do: "Connect this computer to Wi-Fi or a network cable, then open this again."
+
   ## Helpers
-
-  @doc false
-  # Splits trailing `#tags` off what was typed: "https://x.com #read #later"
-  # becomes {"https://x.com", ["#read", "#later"]}.
-  def parse_capture(text) do
-    text = String.trim(text)
-
-    case Regex.run(~r/^(.*?)((?:(?:^|\s+)#[\p{L}\p{N}_\-\/]+)+)$/su, text) do
-      [_, content, tag_part] ->
-        {String.trim(content), String.split(tag_part, ~r/\s+/u, trim: true)}
-
-      nil ->
-        {text, []}
-    end
-  end
-
-  # Endings that make "name.ext" a filename rather than a domain.
-  @file_extensions ~w(txt md pdf doc docx xls xlsx ppt pptx csv json xml html htm js ts ex exs
-                      py rb go rs c h cpp java png jpg jpeg gif webp svg mp3 mp4 mov mkv zip tar gz
-                      log yml yaml toml ini sh exe dll)
-
-  @doc false
-  # A link is "http(s)://…", "www.…", or one word shaped like a domain
-  # ("news.ycombinator.com", "example.com/path").
-  def url?(text) do
-    cond do
-      String.match?(text, ~r{^(https?://|www\.)\S+$}i) ->
-        true
-
-      match = Regex.run(~r"^(?:[a-z0-9-]+\.)+([a-z]{2,24})(?::\d+)?(?:[/?#]\S*)?$"i, text) ->
-        [_, tld] = match
-        String.downcase(tld) not in @file_extensions
-
-      true ->
-        false
-    end
-  end
 
   defp filter_path(filters, overrides) do
     params =

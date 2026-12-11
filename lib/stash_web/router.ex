@@ -8,10 +8,17 @@ defmodule StashWeb.Router do
     plug :put_root_layout, html: {StashWeb.Layouts, :root}
     plug :protect_from_forgery
     plug :put_secure_browser_headers
+    plug StashWeb.Plugs.RequireAccess
   end
 
   pipeline :api do
     plug :accepts, ["json"]
+    plug StashWeb.Plugs.RequireApiKey
+    # File uploads are read only once the key has been checked (the endpoint
+    # passes multipart bodies through untouched).
+    plug Plug.Parsers,
+      parsers: [{:multipart, length: 2_000_000_000}],
+      pass: ["*/*"]
   end
 
   scope "/", StashWeb do
@@ -21,10 +28,13 @@ defmodule StashWeb.Router do
     get "/items/:id/file", FileController, :show
   end
 
-  # Other scopes may use custom stacks.
-  # scope "/api", StashWeb do
-  #   pipe_through :api
-  # end
+  # Used by the browser extension and the Windows scripts (see `extension/`, `windows/`)
+  scope "/api", StashWeb.Api do
+    pipe_through :api
+
+    get "/ping", StatusController, :show
+    post "/items", ItemController, :create
+  end
 
   # Enable LiveDashboard and Swoosh mailbox preview in development
   if Application.compile_env(:stash, :dev_routes) do

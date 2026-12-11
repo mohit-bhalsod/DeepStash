@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Stash options</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="icons/icon48.png" alt="" width="32" height="32" />
+        <h1>Stash</h1>
+      </header>
+
+      <p class="lead">
+        Connect the extension to your Stash. You'll find the access key in Stash: click the
+        QR-code icon at the top, then <em>Access key for the browser extension</em>.
+      </p>
+
+      <form id="settings">
+        <label for="server">Stash address</label>
+        <input id="server" name="server" type="text" placeholder="http://localhost:4000" spellcheck="false" />
+
+        <label for="key">Access key</label>
+        <input id="key" name="key" type="password" autocomplete="off" spellcheck="false" required />
+
+        <div class="actions">
+          <button type="submit">Save and test</button>
+          <span id="status" role="status"></span>
+        </div>
+      </form>
+
+      <section class="help">
+        <h2>Using it</h2>
+        <ul>
+          <li>Click the Stash button in the toolbar, or press <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, to save the page you're on.</li>
+          <li>Right-click a link to save the link, or selected text to save it as a note.</li>
+          <li>A ✓ on the button means it's saved; hover a ! to see what went wrong.</li>
+        </ul>
+      </section>
+    </main>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

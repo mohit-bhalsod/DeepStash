@@ -12,13 +12,17 @@ config :stash, Stash.Repo,
 
 # We don't run a server during test. If one is required,
 # you can enable the server option below.
+# (No server runs; the all-interfaces ip only matters to the phone dialog.)
 config :stash, StashWeb.Endpoint,
-  http: [ip: {127, 0, 0, 1}, port: 4002],
+  http: [ip: {0, 0, 0, 0}, port: 4002],
   secret_key_base: "jyTWCXqXN87J6WEU557yzI0vbGALyId0c6luUyCwzu/PFAVhayfweFQVOopKoYJo",
   server: false
 
 # Keep test files out of the real vault
 config :stash, :vault_dir, Path.expand("../tmp/test_vault", __DIR__)
+
+# A fixed network address for the phone dialog, whatever machine runs the tests
+config :stash, StashWeb.Network, addresses: ["192.168.1.20", "10.0.0.5"], wsl_nat: false
 
 # Run background jobs inline, in the calling process
 config :stash, Oban, testing: :inline

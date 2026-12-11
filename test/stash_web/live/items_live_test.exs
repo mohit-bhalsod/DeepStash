@@ -165,23 +165,54 @@ defmodule StashWeb.ItemsLiveTest do
     assert Items.get_item!(item.id).body =~ "readable now"
   end
 
-  test "url? recognizes bare domains but not filenames" do
-    alias StashWeb.ItemsLive
-    assert ItemsLive.url?("https://example.com/a b") == false
-    assert ItemsLive.url?("https://example.com/a")
-    assert ItemsLive.url?("www.example.com")
-    assert ItemsLive.url?("news.ycombinator.com")
-    assert ItemsLive.url?("example.co.uk/path?x=1")
-    refute ItemsLive.url?("notes.txt")
-    refute ItemsLive.url?("report.final.pdf")
-    refute ItemsLive.url?("just a sentence.")
-  end
+  describe "phone dialog" do
+    test "shows a QR code for this computer's address and the same-network note", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/")
+      refute has_element?(view, "#phone-dialog")
 
-  test "parse_capture splits trailing tags only" do
-    alias StashWeb.ItemsLive
-    assert ItemsLive.parse_capture("https://x.com #a #b") == {"https://x.com", ["#a", "#b"]}
-    assert ItemsLive.parse_capture("use C# daily") == {"use C# daily", []}
-    assert ItemsLive.parse_capture("#solo") == {"", ["#solo"]}
-    assert ItemsLive.parse_capture("line one\nline #two") == {"line one\nline", ["#two"]}
+      view |> element("#phone-button") |> render_click()
+
+      assert has_element?(view, "#phone-dialog")
+      assert has_element?(view, "#phone-qr svg")
+      assert has_element?(view, "#phone-url", "http://192.168.1.20:#{StashWeb.Network.port()}")
+      assert has_element?(view, "#phone-network-note", "same network")
+      assert has_element?(view, "#access-key-value[value='#{Stash.AccessKey.get()}']")
+
+      view |> element("#phone-dialog-close") |> render_click()
+      refute has_element?(view, "#phone-dialog")
+    end
+
+    test "switches to another address", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/")
+      view |> element("#phone-button") |> render_click()
+
+      view |> element("#phone-addresses button", "10.0.0.5") |> render_click()
+      assert has_element?(view, "#phone-url", "http://10.0.0.5:#{StashWeb.Network.port()}")
+    end
+
+    test "explains why a phone can't connect instead of showing a code", %{conn: conn} do
+      previous = Application.get_env(:stash, StashWeb.Network)
+      Application.put_env(:stash, StashWeb.Network, Keyword.put(previous, :wsl_nat, true))
+      on_exit(fn -> Application.put_env(:stash, StashWeb.Network, previous) end)
+
+      {:ok, view, _html} = live(conn, ~p"/")
+      view |> element("#phone-button") |> render_click()
+
+      assert has_element?(view, "#phone-problem", "WSL")
+      refute has_element?(view, "#phone-qr")
+      assert has_element?(view, "#phone-network-note")
+    end
+
+    test "makes a new access key", %{conn: conn} do
+      old = Stash.AccessKey.get()
+      {:ok, view, _html} = live(conn, ~p"/")
+      view |> element("#phone-button") |> render_click()
+
+      view |> element("#reset-access-key") |> render_click()
+
+      new = Stash.AccessKey.get()
+      assert new != old
+      assert has_element?(view, "#access-key-value[value='#{new}']")
+    end
   end
 end

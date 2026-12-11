@@ -8,7 +8,9 @@ defmodule StashWeb.Endpoint do
     store: :cookie,
     key: "_stash_key",
     signing_salt: "A67FTAdp",
-    same_site: "Lax"
+    same_site: "Lax",
+    # Phones stay signed in (see StashWeb.Plugs.RequireAccess)
+    max_age: 365 * 24 * 60 * 60
   ]
 
   socket "/live", Phoenix.LiveView.Socket,
@@ -43,8 +45,10 @@ defmodule StashWeb.Endpoint do
   plug Plug.RequestId
   plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
 
+  # Multipart bodies (API file uploads) are parsed in the router's :api
+  # pipeline, after the access key is checked.
   plug Plug.Parsers,
-    parsers: [:urlencoded, :multipart, :json],
+    parsers: [:urlencoded, :json],
     pass: ["*/*"],
     json_decoder: Phoenix.json_library()
 
