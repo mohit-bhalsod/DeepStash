@@ -109,18 +109,153 @@ defmodule StashWeb.ItemsLiveTest do
     assert has_element?(view, "#items-empty")
   end
 
-  test "edits tags", %{conn: conn} do
-    {:ok, note} = Items.create_note("Tag me")
-    {:ok, view, _html} = live(conn, ~p"/")
+  describe "description and tags on a new item" do
+    test "saves a note with a description and picked tags", %{conn: conn} do
+      {:ok, _} = Items.create_note("Older", ["reading"])
+      {:ok, view, _html} = live(conn, ~p"/")
 
-    view |> element("#edit-tags-#{note.id}") |> render_click()
+      refute has_element?(view, "#capture-details")
+      view |> element("#capture-details-toggle") |> render_click()
+      assert has_element?(view, "#capture-details")
 
-    view
-    |> form("#tags-form-#{note.id}", tags: %{tags: "Ideas, later"})
-    |> render_submit()
+      # Tags already in use are offered, so they get reused
+      view |> element("#capture-tags-suggest-reading") |> render_click()
+      assert has_element?(view, "#capture-tags-tag-reading")
 
-    assert Items.get_item!(note.id).tags == ["ideas", "later"]
-    assert has_element?(view, "#tag-ideas")
+      # A new tag is typed and added with Enter
+      view
+      |> element("#capture-tags-input")
+      |> render_hook("add_tag", %{scope: "capture", tag: "Big Ideas"})
+
+      assert has_element?(view, "#capture-tags-tag-big-ideas")
+
+      view
+      |> form("#capture-form",
+        capture: %{text: "Plan the trip #travel", description: "Before March", tag_query: "later"}
+      )
+      |> render_submit()
+
+      item = Enum.find(Items.list_items(), &(&1.title == "Plan the trip"))
+      assert item.user_description == "Before March"
+      assert item.tags == ["travel", "reading", "big-ideas", "later"]
+      assert has_element?(view, "#description-#{item.id}", "Before March")
+      refute has_element?(view, "#capture-details")
+    end
+
+    test "removing tags and closing the panel throws the details away", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/")
+      view |> element("#capture-details-toggle") |> render_click()
+
+      view
+      |> element("#capture-tags-input")
+      |> render_hook("add_tag", %{scope: "capture", tag: "one"})
+
+      view
+      |> element("#capture-tags-input")
+      |> render_hook("add_tag", %{scope: "capture", tag: "two"})
+
+      view |> element("#capture-tags-remove-one") |> render_click()
+      refute has_element?(view, "#capture-tags-tag-one")
+
+      view
+      |> element("#capture-tags-input")
+      |> render_hook("remove_last_tag", %{scope: "capture"})
+
+      refute has_element?(view, "#capture-tags-tag-two")
+
+      view
+      |> element("#capture-tags-input")
+      |> render_hook("add_tag", %{scope: "capture", tag: "three"})
+
+      view |> element("#capture-details-toggle") |> render_click()
+      view |> element("#capture-details-toggle") |> render_click()
+      refute has_element?(view, "#capture-tags-tag-three")
+
+      view |> element("#capture-details-toggle") |> render_click()
+      view |> form("#capture-form", capture: %{text: "Plain note"}) |> render_submit()
+
+      assert [%{tags: [], user_description: nil}] = Items.list_items()
+    end
+
+    test "uploaded files get the details too", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/")
+      view |> element("#capture-details-toggle") |> render_click()
+
+      view
+      |> form("#capture-form", capture: %{description: "Scanned at home"})
+      |> render_change()
+
+      view
+      |> element("#capture-tags-input")
+      |> render_hook("add_tag", %{scope: "capture", tag: "scans"})
+
+      file =
+        file_input(view, "#upload-form", :files, [
+          %{name: "scan.txt", content: "scanned text", type: "text/plain"}
+        ])
+
+      render_upload(file, "scan.txt")
+
+      assert [%{title: "scan.txt", tags: ["scans"], user_description: "Scanned at home"}] =
+               Items.list_items()
+    end
+  end
+
+  describe "editing an item's description and tags" do
+    test "changes the description and tags", %{conn: conn} do
+      {:ok, _} = Items.create_note("Older", ["ideas"])
+      {:ok, note} = Items.create_note("Tag me", ["old"])
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      view |> element("#edit-#{note.id}") |> render_click()
+      assert has_element?(view, "#details-form-#{note.id}")
+      assert has_element?(view, "#tags-#{note.id}-tag-old")
+
+      # Typing filters the suggestions to matching tags already in use
+      view |> form("#details-form-#{note.id}", details: %{tag_query: "ide"}) |> render_change()
+      assert has_element?(view, "#tags-#{note.id}-suggest-ideas")
+      assert has_element?(view, "#tags-#{note.id}-create", "ide")
+
+      view |> element("#tags-#{note.id}-suggest-ideas") |> render_click()
+      view |> element("#tags-#{note.id}-remove-old") |> render_click()
+
+      view
+      |> form("#details-form-#{note.id}", details: %{description: "Why I kept this"})
+      |> render_submit()
+
+      note = Items.get_item!(note.id)
+      assert note.tags == ["ideas"]
+      assert note.user_description == "Why I kept this"
+      refute has_element?(view, "#details-form-#{note.id}")
+      assert has_element?(view, "#description-#{note.id}", "Why I kept this")
+      assert has_element?(view, "#tag-ideas")
+    end
+
+    test "offers to create a tag no item has yet", %{conn: conn} do
+      {:ok, note} = Items.create_note("Tag me")
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      view |> element("#edit-#{note.id}") |> render_click()
+
+      view
+      |> form("#details-form-#{note.id}", details: %{tag_query: "Fresh One"})
+      |> render_change()
+
+      view |> element("#tags-#{note.id}-create") |> render_click()
+      assert has_element?(view, "#tags-#{note.id}-tag-fresh-one")
+    end
+
+    test "cancel leaves the item as it was", %{conn: conn} do
+      {:ok, note} = Items.create_note("Keep me", ["same"], description: "unchanged")
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      view |> element("#edit-#{note.id}") |> render_click()
+      view |> element("#tags-#{note.id}-remove-same") |> render_click()
+      view |> element("#cancel-edit-#{note.id}") |> render_click()
+
+      refute has_element?(view, "#details-form-#{note.id}")
+      assert %{tags: ["same"], user_description: "unchanged"} = Items.get_item!(note.id)
+    end
   end
 
   test "deletes an item", %{conn: conn} do

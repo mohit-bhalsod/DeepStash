@@ -16,9 +16,11 @@ defmodule StashWeb.ItemsLive do
      socket
      |> assign(:page_title, "Stash")
      |> assign(:capture_form, capture_form())
+     |> assign(:capture_details?, false)
+     |> assign(:capture_draft, new_draft())
      |> assign(:upload_form, to_form(%{}, as: :upload))
      |> assign(:editing_id, nil)
-     |> assign(:tags_form, nil)
+     |> assign(:edit_draft, nil)
      |> assign(:progress, %{})
      |> assign(:phone, nil)
      |> allow_upload(:files,
@@ -52,17 +54,48 @@ defmodule StashWeb.ItemsLive do
     |> stream(:items, items, reset: true)
   end
 
-  defp capture_form, do: to_form(%{"text" => ""}, as: :capture)
+  defp capture_form(params \\ %{}) do
+    to_form(Map.merge(%{"text" => "", "description" => "", "tag_query" => ""}, params),
+      as: :capture
+    )
+  end
+
+  # What is being written about an item: its description and tags, plus the
+  # tag being typed (`query`), which is added on save if it wasn't yet.
+  defp new_draft(description \\ nil, tags \\ []) do
+    %{description: description || "", tags: tags, query: ""}
+  end
+
+  defp draft_tags(draft), do: Enum.uniq(draft.tags ++ Items.normalize_tags(draft.query))
 
   ## Saving
 
   @impl true
-  def handle_event("capture", %{"capture" => %{"text" => text}}, socket) do
-    case Capture.save(text) do
+  def handle_event("capture_change", %{"capture" => params}, socket) do
+    draft =
+      socket.assigns.capture_draft
+      |> Map.put(:description, params["description"] || "")
+      |> Map.put(:query, params["tag_query"] || "")
+
+    {:noreply,
+     socket |> assign(:capture_form, capture_form(params)) |> assign(:capture_draft, draft)}
+  end
+
+  def handle_event("capture", %{"capture" => params}, socket) do
+    draft =
+      if socket.assigns.capture_details?,
+        do: %{socket.assigns.capture_draft | query: params["tag_query"] || ""},
+        else: new_draft()
+
+    description = if socket.assigns.capture_details?, do: params["description"]
+
+    case Capture.save(params["text"] || "", draft_tags(draft), description: description) do
       {:ok, _item} ->
         {:noreply,
          socket
          |> assign(:capture_form, capture_form())
+         |> assign(:capture_details?, false)
+         |> assign(:capture_draft, new_draft())
          |> push_event("clear-input", %{id: "capture-input"})
          |> load_items()}
 
@@ -75,6 +108,18 @@ defmodule StashWeb.ItemsLive do
       {:error, %Ecto.Changeset{} = changeset} ->
         {:noreply, put_flash(socket, :error, "Could not save: #{changeset_error(changeset)}")}
     end
+  end
+
+  def handle_event("toggle_capture_details", _params, socket) do
+    # Closing throws the details away so nothing is applied unseen.
+    {:noreply,
+     socket
+     |> update(:capture_details?, &(!&1))
+     |> assign(:capture_draft, new_draft())
+     |> assign(
+       :capture_form,
+       capture_form(%{"text" => socket.assigns.capture_form[:text].value || ""})
+     )}
   end
 
   def handle_event("validate_upload", _params, socket), do: {:noreply, socket}
@@ -90,19 +135,54 @@ defmodule StashWeb.ItemsLive do
 
   ## Editing
 
-  def handle_event("edit_tags", %{"id" => id}, socket) do
+  def handle_event("edit", %{"id" => id}, socket) do
     item = Items.get_item!(id)
-    form = to_form(%{"id" => item.id, "tags" => Enum.join(item.tags, ", ")}, as: :tags)
-    {:noreply, socket |> assign(editing_id: item.id, tags_form: form) |> load_items()}
+
+    {:noreply,
+     socket
+     |> assign(editing_id: item.id, edit_draft: new_draft(item.user_description, item.tags))
+     |> load_items()}
   end
 
   def handle_event("cancel_edit", _params, socket) do
-    {:noreply, socket |> assign(editing_id: nil, tags_form: nil) |> load_items()}
+    {:noreply, socket |> assign(editing_id: nil, edit_draft: nil) |> load_items()}
   end
 
-  def handle_event("save_tags", %{"tags" => %{"id" => id, "tags" => tags}}, socket) do
-    {:ok, _} = id |> Items.get_item!() |> Items.update_tags(tags)
-    {:noreply, socket |> assign(editing_id: nil, tags_form: nil) |> load_items()}
+  def handle_event("edit_change", %{"details" => params}, socket) do
+    update_edit_draft(socket, fn draft ->
+      %{draft | description: params["description"] || "", query: params["tag_query"] || ""}
+    end)
+  end
+
+  def handle_event("save_details", %{"details" => params}, socket) do
+    %{editing_id: id, edit_draft: draft} = socket.assigns
+
+    if draft do
+      draft = %{draft | query: params["tag_query"] || ""}
+
+      {:ok, _} =
+        id
+        |> Items.get_item!()
+        |> Items.update_details(%{description: params["description"], tags: draft_tags(draft)})
+    end
+
+    {:noreply, socket |> assign(editing_id: nil, edit_draft: nil) |> load_items()}
+  end
+
+  ## Picking tags (both in the capture details and when editing an item)
+
+  def handle_event("add_tag", %{"scope" => scope, "tag" => tag}, socket) do
+    change_tags(socket, scope, fn draft ->
+      %{draft | tags: Enum.uniq(draft.tags ++ Items.normalize_tags(tag)), query: ""}
+    end)
+  end
+
+  def handle_event("remove_tag", %{"scope" => scope, "tag" => tag}, socket) do
+    change_tags(socket, scope, fn draft -> %{draft | tags: List.delete(draft.tags, tag)} end)
+  end
+
+  def handle_event("remove_last_tag", %{"scope" => scope}, socket) do
+    change_tags(socket, scope, fn draft -> %{draft | tags: Enum.drop(draft.tags, -1)} end)
   end
 
   def handle_event("retry", %{"id" => id}, socket) do
@@ -149,13 +229,47 @@ defmodule StashWeb.ItemsLive do
      |> put_flash(:info, "New access key made. Scan the code again on your phone.")}
   end
 
+  ## Draft helpers
+
+  defp change_tags(socket, "capture", fun) do
+    draft = fun.(socket.assigns.capture_draft)
+
+    {:noreply,
+     socket
+     |> assign(:capture_draft, draft)
+     |> assign(
+       :capture_form,
+       capture_form(%{
+         "text" => socket.assigns.capture_form[:text].value || "",
+         "description" => draft.description,
+         "tag_query" => draft.query
+       })
+     )}
+  end
+
+  defp change_tags(socket, "edit", fun), do: update_edit_draft(socket, fun)
+
+  # Only the item being edited is drawn again, not the whole list.
+  defp update_edit_draft(%{assigns: %{edit_draft: nil}} = socket, _fun), do: {:noreply, socket}
+
+  defp update_edit_draft(socket, fun) do
+    socket = update(socket, :edit_draft, fun)
+
+    case Items.get_item(socket.assigns.editing_id) do
+      %Item{} = item -> {:noreply, stream_insert(socket, :items, item)}
+      nil -> {:noreply, assign(socket, editing_id: nil, edit_draft: nil)}
+    end
+  end
+
   ## Uploads and live updates
 
   defp handle_progress(:files, entry, socket) do
     if entry.done? do
+      {tags, opts} = upload_details(socket.assigns)
+
       result =
         consume_uploaded_entry(socket, entry, fn %{path: path} ->
-          {:ok, Items.create_file(path, entry.client_name, entry.client_type)}
+          {:ok, Items.create_file(path, entry.client_name, entry.client_type, tags, opts)}
         end)
 
       socket =
@@ -182,6 +296,12 @@ defmodule StashWeb.ItemsLive do
       {:noreply, socket}
     end
   end
+
+  # Files added while the capture details are open get those details too.
+  defp upload_details(%{capture_details?: true, capture_draft: draft}),
+    do: {draft_tags(draft), [description: draft.description]}
+
+  defp upload_details(_assigns), do: {[], []}
 
   @impl true
   def handle_info({event, %Item{}}, socket) when event in [:item_saved, :item_deleted] do
@@ -246,25 +366,53 @@ defmodule StashWeb.ItemsLive do
             for={@capture_form}
             id="capture-form"
             phx-submit="capture"
-            class="flex items-start gap-2 [&_.fieldset]:mb-0"
+            phx-change="capture_change"
+            class="space-y-3 [&_.fieldset]:mb-0"
           >
-            <div class="flex-1">
-              <.input
-                field={@capture_form[:text]}
-                id="capture-input"
-                placeholder="Paste a link or type a note. Add #tags at the end."
-                autocomplete="off"
-                autofocus
-                class="w-full rounded-field border border-base-300 bg-base-100 px-4 py-3 text-base shadow-sm outline-none transition placeholder:text-base-content/40 focus:border-primary focus:ring-4 focus:ring-primary/15"
-              />
+            <div class="flex items-start gap-2">
+              <div class="flex-1">
+                <.input
+                  field={@capture_form[:text]}
+                  id="capture-input"
+                  placeholder="Paste a link or type a note. Add #tags at the end."
+                  autocomplete="off"
+                  autofocus
+                  phx-debounce="blur"
+                  class="w-full rounded-field border border-base-300 bg-base-100 px-4 py-3 text-base shadow-sm outline-none transition placeholder:text-base-content/40 focus:border-primary focus:ring-4 focus:ring-primary/15"
+                />
+              </div>
+              <button
+                type="submit"
+                id="capture-submit"
+                class="rounded-field bg-primary px-5 py-3 font-medium text-primary-content shadow-sm transition hover:brightness-110 active:scale-[0.98] phx-submit-loading:opacity-60"
+              >
+                Save
+              </button>
             </div>
-            <button
-              type="submit"
-              id="capture-submit"
-              class="rounded-field bg-primary px-5 py-3 font-medium text-primary-content shadow-sm transition hover:brightness-110 active:scale-[0.98] phx-submit-loading:opacity-60"
+
+            <div
+              :if={@capture_details?}
+              id="capture-details"
+              class="space-y-4 rounded-box border border-base-300 bg-base-200/40 p-4"
+              phx-mounted={
+                JS.transition(
+                  {"ease-out duration-200", "opacity-0 -translate-y-1", "opacity-100 translate-y-0"}
+                )
+              }
             >
-              Save
-            </button>
+              <.description_input field={@capture_form[:description]} id="capture-description" />
+              <.tag_input
+                id="capture-tags"
+                scope="capture"
+                field={@capture_form[:tag_query]}
+                draft={@capture_draft}
+                all_tags={@tags}
+              />
+              <p class="flex items-center gap-1.5 text-xs text-base-content/50">
+                <.icon name="hero-information-circle" class="size-4" />
+                Used for the link or note you save next, and for files you add while this is open.
+              </p>
+            </div>
           </.form>
 
           <.form
@@ -282,6 +430,20 @@ defmodule StashWeb.ItemsLive do
             </label>
             <.live_file_input upload={@uploads.files} class="sr-only" />
             <span>or drop them anywhere on this page</span>
+            <button
+              type="button"
+              id="capture-details-toggle"
+              phx-click="toggle_capture_details"
+              aria-expanded={to_string(@capture_details?)}
+              aria-controls="capture-details"
+              class="ml-auto inline-flex cursor-pointer items-center gap-1.5 rounded-field px-2.5 py-1.5 font-medium text-base-content/70 transition hover:bg-base-200 hover:text-base-content active:scale-[0.98]"
+            >
+              <%= if @capture_details? do %>
+                <.icon name="hero-x-mark" class="size-4" /> Remove description & tags
+              <% else %>
+                <.icon name="hero-tag" class="size-4" /> Add description & tags
+              <% end %>
+            </button>
           </.form>
 
           <ul :if={@uploads.files.entries != []} id="upload-entries" class="space-y-2">
@@ -383,7 +545,9 @@ defmodule StashWeb.ItemsLive do
             id={dom_id}
             item={item}
             filters={@filters}
-            tags_form={if(@editing_id == item.id, do: @tags_form)}
+            edit={if(@editing_id == item.id, do: @edit_draft)}
+            edit_form={if(@editing_id == item.id, do: details_form(@edit_draft))}
+            all_tags={@tags}
             progress={@progress[item.id]}
           />
         </div>
@@ -419,7 +583,9 @@ defmodule StashWeb.ItemsLive do
   attr :id, :string, required: true
   attr :item, Item, required: true
   attr :filters, :map, required: true
-  attr :tags_form, :any, default: nil
+  attr :edit, :map, default: nil, doc: "the draft being edited, when this item is"
+  attr :edit_form, :any, default: nil
+  attr :all_tags, :list, default: []
   attr :progress, :integer, default: nil
 
   defp item_card(assigns) do
@@ -465,14 +631,16 @@ defmodule StashWeb.ItemsLive do
               <.icon name="hero-arrow-path" class="size-4" />
             </button>
             <button
+              :if={!@edit}
               type="button"
-              id={"edit-tags-#{@item.id}"}
-              phx-click="edit_tags"
+              id={"edit-#{@item.id}"}
+              phx-click="edit"
               phx-value-id={@item.id}
-              title="Edit tags"
+              title="Edit description and tags"
+              aria-label="Edit description and tags"
               class="rounded p-1.5 text-base-content/50 hover:bg-base-200 hover:text-base-content"
             >
-              <.icon name="hero-tag" class="size-4" />
+              <.icon name="hero-pencil-square" class="size-4" />
             </button>
             <button
               type="button"
@@ -513,6 +681,14 @@ defmodule StashWeb.ItemsLive do
 
         <.media_row :if={@item.media_status} item={@item} progress={@progress} />
 
+        <p
+          :if={@item.user_description && !@edit}
+          id={"description-#{@item.id}"}
+          class="line-clamp-4 whitespace-pre-line break-words border-l-2 border-primary/40 pl-2.5 text-sm text-base-content/85"
+        >
+          {@item.user_description}
+        </p>
+
         <p :if={@item.snippet} class="line-clamp-3 text-sm text-base-content/75">
           <%= for {kind, text} <- highlight(@item.snippet) do %>
             <mark
@@ -529,39 +705,52 @@ defmodule StashWeb.ItemsLive do
         </p>
 
         <.form
-          :if={@tags_form}
-          for={@tags_form}
-          id={"tags-form-#{@item.id}"}
-          phx-submit="save_tags"
-          class="flex items-center gap-2 pt-1 [&_.fieldset]:mb-0"
+          :if={@edit}
+          for={@edit_form}
+          id={"details-form-#{@item.id}"}
+          phx-change="edit_change"
+          phx-submit="save_details"
+          phx-window-keydown="cancel_edit"
+          phx-key="Escape"
+          class="!mt-3 space-y-4 rounded-box border border-base-300 bg-base-200/40 p-4 [&_.fieldset]:mb-0"
+          phx-mounted={
+            JS.transition(
+              {"ease-out duration-200", "opacity-0 -translate-y-1", "opacity-100 translate-y-0"}
+            )
+          }
         >
-          <.input field={@tags_form[:id]} type="hidden" />
-          <div class="flex-1">
-            <.input
-              field={@tags_form[:tags]}
-              id={"tags-input-#{@item.id}"}
-              placeholder="comma, separated, tags"
-              autocomplete="off"
-              phx-mounted={JS.focus()}
-              class="w-full rounded-field border border-base-300 bg-base-100 px-3 py-1.5 text-sm outline-none focus:border-primary focus:ring-4 focus:ring-primary/15"
-            />
+          <.description_input
+            field={@edit_form[:description]}
+            id={"description-input-#{@item.id}"}
+            autofocus
+          />
+          <.tag_input
+            id={"tags-#{@item.id}"}
+            scope="edit"
+            field={@edit_form[:tag_query]}
+            draft={@edit}
+            all_tags={@all_tags}
+          />
+          <div class="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              id={"cancel-edit-#{@item.id}"}
+              phx-click="cancel_edit"
+              class="cursor-pointer rounded-field px-3 py-1.5 text-sm text-base-content/60 transition hover:bg-base-200 hover:text-base-content"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              id={"save-details-#{@item.id}"}
+              class="cursor-pointer rounded-field bg-primary px-4 py-1.5 text-sm font-medium text-primary-content shadow-sm transition hover:brightness-110 active:scale-[0.98] phx-submit-loading:opacity-60"
+            >
+              Save
+            </button>
           </div>
-          <button
-            type="submit"
-            class="rounded-field bg-primary px-3 py-1.5 text-sm font-medium text-primary-content"
-          >
-            Save
-          </button>
-          <button
-            type="button"
-            phx-click="cancel_edit"
-            class="px-2 py-1.5 text-sm text-base-content/60 hover:text-base-content"
-          >
-            Cancel
-          </button>
         </.form>
 
-        <div :if={!@tags_form && @item.tags != []} class="flex flex-wrap gap-1.5 pt-1">
+        <div :if={!@edit && @item.tags != []} class="flex flex-wrap gap-1.5 pt-1">
           <.link
             :for={tag <- @item.tags}
             patch={filter_path(@filters, tag: tag)}
@@ -572,6 +761,148 @@ defmodule StashWeb.ItemsLive do
         </div>
       </div>
     </article>
+    """
+  end
+
+  attr :field, Phoenix.HTML.FormField, required: true
+  attr :id, :string, required: true
+  attr :rest, :global, include: ~w(autofocus)
+
+  defp description_input(assigns) do
+    ~H"""
+    <.input
+      field={@field}
+      id={@id}
+      type="textarea"
+      label="Description"
+      rows="2"
+      maxlength={Item.max_description()}
+      placeholder="What is this, and why did you save it?"
+      phx-debounce="300"
+      class="w-full resize-y rounded-field border border-base-300 bg-base-100 px-3 py-2 text-sm outline-none transition placeholder:text-base-content/40 focus:border-primary focus:ring-4 focus:ring-primary/15"
+      {@rest}
+    />
+    """
+  end
+
+  attr :id, :string, required: true
+
+  attr :scope, :string,
+    required: true,
+    doc: ~s("capture" or "edit": whose draft the tags belong to)
+
+  attr :field, Phoenix.HTML.FormField, required: true, doc: "the tag being typed"
+  attr :draft, :map, required: true
+  attr :all_tags, :list, required: true, doc: "`{tag, count}` for every tag in use"
+
+  # Picks tags as removable chips. Suggests tags already used on other items so
+  # the same ones get reused; Enter or a comma adds what was typed.
+  defp tag_input(assigns) do
+    query = assigns.draft.query |> Items.normalize_tags() |> List.last()
+
+    assigns =
+      assigns
+      |> assign(:input_id, "#{assigns.id}-input")
+      |> assign(:suggestions, tag_suggestions(assigns.all_tags, assigns.draft.tags, query))
+      |> assign(:new_tag, new_tag(assigns.all_tags, assigns.draft.tags, query))
+      |> assign(:query, query)
+
+    ~H"""
+    <div id={@id} class="space-y-2">
+      <label for={@input_id} class="label mb-1">Tags</label>
+      <div class="flex flex-wrap items-center gap-1.5 rounded-field border border-base-300 bg-base-100 px-2 py-1.5 transition focus-within:border-primary focus-within:ring-4 focus-within:ring-primary/15 [&_.fieldset]:mb-0">
+        <span
+          :for={tag <- @draft.tags}
+          id={"#{@id}-tag-#{tag}"}
+          class="inline-flex items-center gap-0.5 rounded-full bg-primary/10 py-0.5 pl-2.5 pr-0.5 text-sm text-base-content"
+        >
+          #{tag}
+          <button
+            type="button"
+            id={"#{@id}-remove-#{tag}"}
+            phx-click={
+              JS.push("remove_tag", value: %{scope: @scope, tag: tag})
+              |> JS.focus(to: "##{@input_id}")
+            }
+            aria-label={"Remove tag #{tag}"}
+            class="grid size-5 cursor-pointer place-items-center rounded-full text-base-content/50 transition hover:bg-primary/20 hover:text-base-content"
+          >
+            <.icon name="hero-x-mark-micro" class="size-3.5" />
+          </button>
+        </span>
+        <div class="min-w-32 flex-1">
+          <.input
+            field={@field}
+            id={@input_id}
+            phx-hook=".TagInput"
+            data-scope={@scope}
+            phx-debounce="150"
+            autocomplete="off"
+            placeholder={if(@draft.tags == [], do: "Type a tag, then Enter", else: "Add another")}
+            class="w-full border-0 bg-transparent px-1 py-1 text-sm outline-none placeholder:text-base-content/40"
+          />
+        </div>
+      </div>
+      <div
+        :if={@suggestions != [] or @new_tag}
+        id={"#{@id}-suggestions"}
+        class="flex flex-wrap items-center gap-1.5 text-sm"
+      >
+        <span class="mr-0.5 text-xs text-base-content/50">
+          {if(@query, do: "Matching tags", else: "Your tags")}
+        </span>
+        <button
+          :for={{tag, n} <- @suggestions}
+          type="button"
+          id={"#{@id}-suggest-#{tag}"}
+          phx-click={
+            JS.push("add_tag", value: %{scope: @scope, tag: tag}) |> JS.focus(to: "##{@input_id}")
+          }
+          class="inline-flex cursor-pointer items-center gap-1 rounded-full border border-base-300 bg-base-100 px-2.5 py-0.5 text-base-content/75 transition hover:border-primary hover:text-base-content active:scale-95"
+        >
+          #{tag} <span class="text-xs tabular-nums opacity-50">{n}</span>
+        </button>
+        <button
+          :if={@new_tag}
+          type="button"
+          id={"#{@id}-create"}
+          phx-click={
+            JS.push("add_tag", value: %{scope: @scope, tag: @new_tag})
+            |> JS.focus(to: "##{@input_id}")
+          }
+          class="inline-flex cursor-pointer items-center gap-1 rounded-full border border-dashed border-primary/50 px-2.5 py-0.5 text-base-content/75 transition hover:border-primary hover:bg-primary/5 hover:text-base-content active:scale-95"
+        >
+          <.icon name="hero-plus-micro" class="size-3.5" /> New tag #{@new_tag}
+        </button>
+      </div>
+    </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".TagInput">
+      export default {
+        mounted() {
+          this.el.addEventListener("keydown", e => {
+            const value = this.el.value.trim()
+            const scope = this.el.dataset.scope
+
+            if ((e.key === "Enter" || e.key === ",") && value !== "") {
+              // Add the typed tag instead of submitting the form
+              e.preventDefault()
+              this.pushEvent("add_tag", {scope, tag: value})
+              this.clear()
+            } else if (e.key === ",") {
+              e.preventDefault()
+            } else if (e.key === "Backspace" && this.el.value === "") {
+              this.pushEvent("remove_last_tag", {scope})
+            }
+          })
+        },
+        // LiveView leaves a focused input's value alone, so empty it here and
+        // tell the form, which keeps the server's copy of the query in step.
+        clear() {
+          this.el.value = ""
+          this.el.dispatchEvent(new Event("input", {bubbles: true}))
+        }
+      }
+    </script>
     """
   end
 
@@ -814,6 +1145,36 @@ defmodule StashWeb.ItemsLive do
     do: "Connect this computer to Wi-Fi or a network cable, then open this again."
 
   ## Helpers
+
+  defp details_form(draft) do
+    to_form(%{"description" => draft.description, "tag_query" => draft.query}, as: :details)
+  end
+
+  @max_suggestions 8
+
+  # Tags in use that aren't picked yet. Without a query, the most used ones;
+  # with one, those containing it, those starting with it first.
+  defp tag_suggestions(all_tags, picked, query) do
+    candidates = Enum.reject(all_tags, fn {tag, _n} -> tag in picked end)
+
+    case query do
+      nil ->
+        Enum.take(candidates, @max_suggestions)
+
+      query ->
+        candidates
+        |> Enum.filter(fn {tag, _n} -> String.contains?(tag, query) end)
+        |> Enum.sort_by(fn {tag, n} -> {!String.starts_with?(tag, query), -n, tag} end)
+        |> Enum.take(@max_suggestions)
+    end
+  end
+
+  # The typed tag when it is not in use anywhere yet.
+  defp new_tag(_all_tags, _picked, nil), do: nil
+
+  defp new_tag(all_tags, picked, query) do
+    if query in picked or List.keymember?(all_tags, query, 0), do: nil, else: query
+  end
 
   defp filter_path(filters, overrides) do
     params =

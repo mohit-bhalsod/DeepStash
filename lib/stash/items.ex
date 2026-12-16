@@ -146,13 +146,23 @@ defmodule Stash.Items do
 
   ## Saving
 
-  @doc "Saves a note. The first line becomes its title."
-  def create_note(text, tags \\ []) do
+  @doc """
+  Saves a note. The first line becomes its title.
+
+  Options: `:description`, the person's own description of the item.
+  """
+  def create_note(text, tags \\ [], opts \\ []) do
     text = String.trim(text)
     title = text |> String.split("\n", parts: 2) |> hd() |> String.slice(0, 120)
 
     %Item{}
-    |> Item.changeset(%{kind: "note", body: text, title: title, tags: normalize_tags(tags)})
+    |> Item.changeset(%{
+      kind: "note",
+      body: text,
+      title: title,
+      tags: normalize_tags(tags),
+      user_description: clean_description(opts[:description])
+    })
     |> Repo.insert()
     |> broadcast(:item_saved)
   end
@@ -161,7 +171,8 @@ defmodule Stash.Items do
   Saves a link and fetches its title and description in the background.
 
   Options: `:title`, shown until the page's own title has been fetched (and
-  kept when the page has none), e.g. the tab title sent by the extension.
+  kept when the page has none), e.g. the tab title sent by the extension;
+  `:description`, the person's own description of the item.
 
   Returns `{:error, {:duplicate, item}}` when the URL is already saved.
   """
@@ -180,7 +191,8 @@ defmodule Stash.Items do
           url: url,
           title: title || url,
           status: "pending",
-          tags: normalize_tags(tags)
+          tags: normalize_tags(tags),
+          user_description: clean_description(opts[:description])
         })
         |> Repo.insert()
         |> broadcast(:item_saved)
@@ -194,10 +206,12 @@ defmodule Stash.Items do
   @doc """
   Copies a file into the vault and saves it.
 
+  Options: `:description`, the person's own description of the item.
+
   Returns `{:error, {:duplicate, item}}` when a file with the same contents is
   already saved.
   """
-  def create_file(source, filename, mime_type \\ nil, tags \\ []) do
+  def create_file(source, filename, mime_type \\ nil, tags \\ [], opts \\ []) do
     sha = Vault.sha256(source)
 
     case Repo.get_by(Item, sha256: sha) do
@@ -221,7 +235,8 @@ defmodule Stash.Items do
             sha256: sha,
             file_path: relative,
             body: indexable_text(source, mime, size),
-            tags: normalize_tags(tags)
+            tags: normalize_tags(tags),
+            user_description: clean_description(opts[:description])
           })
           |> Repo.insert()
           |> tap(fn
@@ -253,6 +268,29 @@ defmodule Stash.Items do
   def update_tags(%Item{} = item, tags) do
     item
     |> Item.changeset(%{tags: normalize_tags(tags)})
+    |> Repo.update()
+    |> broadcast(:item_saved)
+  end
+
+  @doc """
+  Updates what the person wrote about an item: its `:description` and `:tags`.
+  Keys left out are kept as they are; an empty description removes it.
+  """
+  def update_details(%Item{} = item, attrs) when is_map(attrs) do
+    changes =
+      Enum.reduce(attrs, %{}, fn
+        {key, tags}, acc when key in [:tags, "tags"] ->
+          Map.put(acc, :tags, normalize_tags(tags))
+
+        {key, text}, acc when key in [:description, "description"] ->
+          Map.put(acc, :user_description, clean_description(text))
+
+        _other, acc ->
+          acc
+      end)
+
+    item
+    |> Item.changeset(changes)
     |> Repo.update()
     |> broadcast(:item_saved)
   end
@@ -419,6 +457,15 @@ defmodule Stash.Items do
   end
 
   defp clean_title(_), do: nil
+
+  defp clean_description(text) when is_binary(text) do
+    case String.trim(text) do
+      "" -> nil
+      text -> text
+    end
+  end
+
+  defp clean_description(_), do: nil
 
   @doc "Adds `https://` when the scheme is missing and trims whitespace."
   def normalize_url(url) do

@@ -52,6 +52,16 @@ defmodule StashWeb.Api.ItemControllerTest do
     assert item.status == "ready"
   end
 
+  test "saves a description sent along", %{authed: conn} do
+    note =
+      conn
+      |> post(~p"/api/items", %{text: "Call mum", description: "about Sunday lunch"})
+      |> json_response(201)
+
+    assert %{"description" => "about Sunday lunch"} = note["item"]
+    assert Items.get_item!(note["item"]["id"]).user_description == "about Sunday lunch"
+  end
+
   test "the page's own title wins over the one sent along", %{authed: conn} do
     stub_page(page_html("Real Title"))
     conn = post(conn, ~p"/api/items", %{url: "https://example.com/x", title: "Tab title"})
