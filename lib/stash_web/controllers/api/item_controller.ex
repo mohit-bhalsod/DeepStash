@@ -10,6 +10,7 @@ defmodule StashWeb.Api.ItemController do
       trailing `#tags` in the text become tags
     * multipart form with a `file` field (and optional `tags`) - a file
 
+  Each may also carry a `description`, the person's own note about the item.
   `tags` may be a list or a comma separated string. Answers `201` with the
   new item, or `200` with `"duplicate": true` and the item already saved.
   """
@@ -20,19 +21,19 @@ defmodule StashWeb.Api.ItemController do
 
   def create(conn, %{"file" => %Plug.Upload{} = upload} = params) do
     upload.path
-    |> Items.create_file(upload.filename, upload.content_type, tags(params))
+    |> Items.create_file(upload.filename, upload.content_type, tags(params), details(params))
     |> respond(conn)
   end
 
   def create(conn, %{"url" => url} = params) when is_binary(url) and url != "" do
     url
-    |> Items.create_link(tags(params), title: params["title"])
+    |> Items.create_link(tags(params), [title: params["title"]] ++ details(params))
     |> respond(conn)
   end
 
   def create(conn, %{"text" => text} = params) when is_binary(text) do
     text
-    |> Capture.save(tags(params))
+    |> Capture.save(tags(params), details(params))
     |> respond(conn)
   end
 
@@ -44,6 +45,9 @@ defmodule StashWeb.Api.ItemController do
 
   defp tags(%{"tags" => tags}) when is_binary(tags) or is_list(tags), do: tags
   defp tags(_), do: []
+
+  defp details(%{"description" => text}) when is_binary(text), do: [description: text]
+  defp details(_), do: []
 
   defp respond({:ok, item}, conn) do
     conn |> put_status(:created) |> json(%{item: item_json(item)})
@@ -77,6 +81,7 @@ defmodule StashWeb.Api.ItemController do
       kind: item.kind,
       title: item.title,
       url: item.url,
+      description: item.user_description,
       tags: item.tags
     }
   end

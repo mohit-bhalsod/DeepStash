@@ -8,6 +8,7 @@ defmodule Stash.Items.Item do
   @kinds ~w(link file note)
   @statuses ~w(pending ready failed)
   @media_statuses ~w(available queued downloading downloaded failed)
+  @max_description 5000
 
   schema "items" do
     field :kind, :string
@@ -15,7 +16,10 @@ defmodule Stash.Items.Item do
     field :error, :string
 
     field :title, :string
+    # Filled by background work from the page or video; replaced on every fetch.
     field :description, :string
+    # Written by the person who saved the item; background work never changes it.
+    field :user_description, :string
     field :body, :string
     field :tags, {:array, :string}, default: []
 
@@ -42,6 +46,7 @@ defmodule Stash.Items.Item do
   end
 
   def kinds, do: @kinds
+  def max_description, do: @max_description
 
   @doc false
   def changeset(item, attrs) do
@@ -52,6 +57,7 @@ defmodule Stash.Items.Item do
       :error,
       :title,
       :description,
+      :user_description,
       :body,
       :tags,
       :url,
@@ -70,6 +76,7 @@ defmodule Stash.Items.Item do
     |> validate_inclusion(:kind, @kinds)
     |> validate_inclusion(:status, @statuses)
     |> validate_inclusion(:media_status, @media_statuses)
+    |> validate_length(:user_description, max: @max_description)
     |> validate_kind()
     |> unique_constraint(:url, message: "is already saved")
     |> unique_constraint(:sha256, message: "this file is already saved")

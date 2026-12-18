@@ -9,15 +9,17 @@ defmodule Stash.Capture do
   @doc """
   Saves `text` as a link when it is one, otherwise as a note. Trailing
   `#tags` become tags, added to `extra_tags`.
+
+  Options: `:description`, the person's own description of the item.
   """
-  def save(text, extra_tags \\ []) do
+  def save(text, extra_tags \\ [], opts \\ []) do
     {content, tags} = parse(text)
-    tags = Items.normalize_tags(tags) ++ Items.normalize_tags(extra_tags)
+    tags = Enum.uniq(Items.normalize_tags(tags) ++ Items.normalize_tags(extra_tags))
 
     cond do
       content == "" -> {:error, :empty}
-      url?(content) -> Items.create_link(content, tags)
-      true -> Items.create_note(content, tags)
+      url?(content) -> Items.create_link(content, tags, description: opts[:description])
+      true -> Items.create_note(content, tags, description: opts[:description])
     end
   end
 

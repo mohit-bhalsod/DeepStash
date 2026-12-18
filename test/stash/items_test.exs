@@ -20,6 +20,14 @@ defmodule Stash.ItemsTest do
       assert item.tags == ["home", "to-do"]
     end
 
+    test "keeps the description written for it" do
+      {:ok, item} = Items.create_note("Groceries", [], description: "  for Sunday  ")
+      assert item.user_description == "for Sunday"
+
+      {:ok, item} = Items.create_note("Bills", [], description: "   ")
+      assert item.user_description == nil
+    end
+
     test "requires text" do
       assert {:error, changeset} = Items.create_note("   ")
       assert %{body: ["can't be blank"]} = errors_on(changeset)
@@ -42,6 +50,17 @@ defmodule Stash.ItemsTest do
       assert item.body =~ "Pattern matching everywhere"
       refute item.body =~ "hidden"
       assert item.tags == ["lang"]
+    end
+
+    test "fetching the page never replaces the description written for it" do
+      stub_page(page_html("Elixir Lang", "The page's own description"))
+
+      {:ok, item} = Items.create_link("example.com/elixir", [], description: "Read this weekend")
+
+      item = Items.get_item!(item.id)
+      assert item.status == "ready"
+      assert item.description == "The page's own description"
+      assert item.user_description == "Read this weekend"
     end
 
     test "refuses the same URL twice" do
@@ -163,6 +182,48 @@ defmodule Stash.ItemsTest do
     test "search reflects edited tags", %{note: note} do
       {:ok, _} = Items.update_tags(note, "Groceries, home")
       assert [%{id: id}] = Items.list_items(q: "groceries")
+      assert id == note.id
+    end
+  end
+
+  describe "update_details/2" do
+    test "changes the description and tags, reusing tags other items have" do
+      {:ok, other} = Items.create_note("Other", ["reading"])
+      {:ok, note} = Items.create_note("Some note", ["old"], description: "first")
+
+      {:ok, note} =
+        Items.update_details(note, %{description: "  second  ", tags: "Reading, Later"})
+
+      assert note.user_description == "second"
+      assert note.tags == ["reading", "later"]
+
+      assert Enum.map(Items.list_items(tag: "reading"), & &1.id) |> Enum.sort() ==
+               Enum.sort([other.id, note.id])
+
+      assert {"reading", 2} in Items.list_tags()
+    end
+
+    test "keeps what is left out and removes an emptied description" do
+      {:ok, note} = Items.create_note("Some note", ["keep"], description: "first")
+
+      {:ok, note} = Items.update_details(note, %{"description" => ""})
+      assert note.user_description == nil
+      assert note.tags == ["keep"]
+    end
+
+    test "limits the description's length" do
+      {:ok, note} = Items.create_note("Some note")
+      too_long = String.duplicate("a", Stash.Items.Item.max_description() + 1)
+
+      assert {:error, changeset} = Items.update_details(note, %{description: too_long})
+      assert %{user_description: [_]} = errors_on(changeset)
+    end
+
+    test "makes the description searchable" do
+      {:ok, note} = Items.create_note("Plain title")
+      {:ok, _} = Items.update_details(note, %{description: "remember the quokka"})
+
+      assert [%{id: id}] = Items.list_items(q: "quokka")
       assert id == note.id
     end
   end
