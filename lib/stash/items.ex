@@ -147,24 +147,28 @@ defmodule Stash.Items do
   ## Saving
 
   @doc """
-  Saves a note. The first line becomes its title.
+  Saves a note. The first line with text becomes its title.
 
-  Options: `:description`, the person's own description of the item.
+  Options: `:description`, the person's own description of the item;
+  `:verbatim`, true to keep whitespace around the text.
   """
   def create_note(text, tags \\ [], opts \\ []) do
-    text = String.trim(text)
-    title = text |> String.split("\n", parts: 2) |> hd() |> String.slice(0, 120)
+    trimmed = String.trim(text)
 
     %Item{}
     |> Item.changeset(%{
       kind: "note",
-      body: text,
-      title: title,
+      body: if(opts[:verbatim], do: text, else: trimmed),
+      title: note_title(text),
       tags: normalize_tags(tags),
       user_description: clean_description(opts[:description])
     })
     |> Repo.insert()
     |> broadcast(:item_saved)
+  end
+
+  defp note_title(text) do
+    text |> String.trim() |> String.split("\n", parts: 2) |> hd() |> String.slice(0, 120)
   end
 
   @doc """
@@ -273,8 +277,10 @@ defmodule Stash.Items do
   end
 
   @doc """
-  Updates what the person wrote about an item: its `:description` and `:tags`.
-  Keys left out are kept as they are; an empty description removes it.
+  Updates what the person wrote about an item: its `:description` and `:tags`,
+  and for a note its text as `:body`, kept exactly as given. A note's title
+  follows its text. Keys left out are kept as they are; an empty description
+  removes it, but a note can't be emptied.
   """
   def update_details(%Item{} = item, attrs) when is_map(attrs) do
     changes =
@@ -284,6 +290,12 @@ defmodule Stash.Items do
 
         {key, text}, acc when key in [:description, "description"] ->
           Map.put(acc, :user_description, clean_description(text))
+
+        {key, text}, acc
+        when key in [:body, "body"] and item.kind == "note" and is_binary(text) ->
+          # Browsers may submit textarea line breaks as CRLF
+          text = String.replace(text, "\r\n", "\n")
+          Map.merge(acc, %{body: text, title: note_title(text)})
 
         _other, acc ->
           acc

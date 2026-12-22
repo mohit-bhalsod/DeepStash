@@ -44,6 +44,13 @@ window.addEventListener("phx:clear-input", ({detail}) => {
   if (input) input.value = ""
 })
 
+// The server runs a JS command stored in an element's attribute, e.g. to close
+// a dialog that is opened and closed in the browser.
+window.addEventListener("phx:js-exec", ({detail}) => {
+  const el = document.getElementById(detail.id)
+  if (el) liveSocket.execJS(el, el.getAttribute(detail.attr))
+})
+
 // connect if there are any LiveViews on the page
 liveSocket.connect()
 

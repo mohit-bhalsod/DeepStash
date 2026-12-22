@@ -36,4 +36,15 @@ defmodule Stash.CaptureTest do
 
     assert {:error, :empty} = Capture.save("   ")
   end
+
+  test "save_verbatim/2 keeps text as it is but still recognises a lone link" do
+    assert {:ok, note} = Capture.save_verbatim("  a\r\n\tb #c\r\n", ["x"])
+    assert %{kind: "note", body: "  a\n\tb #c\n", title: "a", tags: ["x"]} = note
+
+    stub_page(page_html("Example"))
+    assert {:ok, link} = Capture.save_verbatim("https://example.com/lone\n")
+    assert %{kind: "link", url: "https://example.com/lone"} = link
+
+    assert {:error, :empty} = Capture.save_verbatim(" \n\t ")
+  end
 end

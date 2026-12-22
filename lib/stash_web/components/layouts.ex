@@ -41,7 +41,7 @@ defmodule StashWeb.Layouts do
         <span class="grid size-8 place-items-center rounded-lg bg-primary text-primary-content">
           <.icon name="hero-archive-box" class="size-5" />
         </span>
-        Stash
+        Deep Stash
       </.link>
       <div class="flex items-center gap-2">
         {render_slot(@actions)}

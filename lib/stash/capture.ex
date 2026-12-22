@@ -24,6 +24,22 @@ defmodule Stash.Capture do
   end
 
   @doc """
+  Saves `text` from the paste window exactly as it is: spaces, tabs and blank
+  lines are kept, and a trailing `#word` stays text rather than becoming a tag.
+  A lone link is still saved as a link.
+  """
+  def save_verbatim(text, tags \\ []) do
+    # Browsers may submit textarea line breaks as CRLF
+    text = String.replace(text, "\r\n", "\n")
+
+    cond do
+      String.trim(text) == "" -> {:error, :empty}
+      text |> String.trim() |> url?() -> Items.create_link(text, tags)
+      true -> Items.create_note(text, tags, verbatim: true)
+    end
+  end
+
+  @doc """
   Splits trailing `#tags` off text: `"https://x.com #read #later"` becomes
   `{"https://x.com", ["#read", "#later"]}`.
   """

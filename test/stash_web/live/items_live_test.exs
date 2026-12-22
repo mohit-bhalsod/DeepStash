@@ -245,6 +245,47 @@ defmodule StashWeb.ItemsLiveTest do
       assert has_element?(view, "#tags-#{note.id}-tag-fresh-one")
     end
 
+    test "changes a note's text and keeps its whitespace", %{conn: conn} do
+      {:ok, note} = Items.create_note("First\n    second", ["same"])
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      view |> element("#edit-#{note.id}") |> render_click()
+      assert has_element?(view, "#body-input-#{note.id}")
+
+      # Unsaved text survives other changes to the form
+      text = "  Changed\n\n\t\tthird  \n"
+      form = form(view, "#details-form-#{note.id}", details: %{body: text})
+      render_change(form)
+      view |> element("#tags-#{note.id}-remove-same") |> render_click()
+      view |> form("#details-form-#{note.id}") |> render_submit()
+
+      assert %{body: ^text, title: "Changed", tags: []} = Items.get_item!(note.id)
+      refute has_element?(view, "#details-form-#{note.id}")
+      assert has_element?(view, "#items-#{note.id} h2", "Changed")
+    end
+
+    test "keeps the form open when a note's text is emptied", %{conn: conn} do
+      {:ok, note} = Items.create_note("Something")
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      view |> element("#edit-#{note.id}") |> render_click()
+      view |> form("#details-form-#{note.id}", details: %{body: "  "}) |> render_submit()
+
+      assert has_element?(view, "#flash-error")
+      assert has_element?(view, "#details-form-#{note.id}")
+      assert Items.get_item!(note.id).body == "Something"
+    end
+
+    test "offers no text to edit on a link", %{conn: conn} do
+      stub_page(page_html("Page"))
+      {:ok, link} = Items.create_link("https://example.com/fixed")
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      view |> element("#edit-#{link.id}") |> render_click()
+      assert has_element?(view, "#details-form-#{link.id}")
+      refute has_element?(view, "#body-input-#{link.id}")
+    end
+
     test "cancel leaves the item as it was", %{conn: conn} do
       {:ok, note} = Items.create_note("Keep me", ["same"], description: "unchanged")
       {:ok, view, _html} = live(conn, ~p"/")
@@ -255,6 +296,75 @@ defmodule StashWeb.ItemsLiveTest do
 
       refute has_element?(view, "#details-form-#{note.id}")
       assert %{tags: ["same"], user_description: "unchanged"} = Items.get_item!(note.id)
+    end
+  end
+
+  describe "paste window" do
+    test "saves several lines with their whitespace kept", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/")
+      assert has_element?(view, "#paste-button")
+
+      text = "\n    def run do\n\t\tcall()  \n\n\n    end\n# done #ok\n"
+
+      view
+      |> form("#paste-form", paste: %{text: text, tags: "Code, big ideas"})
+      |> render_submit()
+
+      assert_push_event(view, "clear-input", %{id: "paste-input"})
+      assert_push_event(view, "js-exec", %{id: "paste-dialog", attr: "data-close"})
+
+      [item] = Items.list_items()
+      assert item.kind == "note"
+      assert item.body == text
+      assert item.title == "def run do"
+      assert item.tags == ["code", "big-ideas"]
+      assert has_element?(view, "#items-#{item.id}", "def run do")
+    end
+
+    test "keeps the window open when there is nothing to save", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/")
+      view |> form("#paste-form", paste: %{text: " \n "}) |> render_submit()
+
+      assert has_element?(view, "#flash-error")
+      refute_push_event(view, "js-exec", %{})
+      assert Items.list_items() == []
+    end
+  end
+
+  describe "viewing an item in full" do
+    test "shows a note's complete text as it was saved", %{conn: conn} do
+      text = String.duplicate("long ", 100) <> "\n\n\n    indented\tline"
+      {:ok, item} = Items.create_note(text)
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      refute has_element?(view, "#view-dialog")
+      view |> element("#view-#{item.id}") |> render_click()
+
+      shown = view |> render() |> LazyHTML.from_fragment() |> LazyHTML.query("#view-body")
+      assert LazyHTML.text(shown) == text
+
+      view |> element("#view-dialog") |> render_hook("close_view")
+      refute has_element?(view, "#view-dialog")
+    end
+
+    test "shows a link's complete address", %{conn: conn} do
+      stub_page(page_html("Long link"))
+      url = "https://example.com/?q=" <> String.duplicate("abc", 100)
+      {:ok, item} = Items.create_link(url)
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      view |> element("#view-#{item.id}") |> render_click()
+      assert has_element?(view, "#view-url a[href='#{url}']", url)
+    end
+
+    test "closes when the item is deleted elsewhere", %{conn: conn} do
+      {:ok, item} = Items.create_note("Short lived")
+      {:ok, view, _html} = live(conn, ~p"/")
+      view |> element("#view-#{item.id}") |> render_click()
+      assert has_element?(view, "#view-dialog")
+
+      {:ok, _} = Items.delete_item(item)
+      refute has_element?(view, "#view-dialog")
     end
   end
 
