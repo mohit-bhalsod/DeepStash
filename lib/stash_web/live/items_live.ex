@@ -14,7 +14,7 @@ defmodule StashWeb.ItemsLive do
 
     {:ok,
      socket
-     |> assign(:page_title, "Stash")
+     |> assign(:page_title, "Deep Stash")
      |> assign(:capture_form, capture_form())
      |> assign(:capture_details?, false)
      |> assign(:capture_draft, new_draft())
