@@ -258,6 +258,75 @@ defmodule StashWeb.ItemsLiveTest do
     end
   end
 
+  describe "paste window" do
+    test "saves several lines with their whitespace kept", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/")
+      assert has_element?(view, "#paste-button")
+
+      text = "\n    def run do\n\t\tcall()  \n\n\n    end\n# done #ok\n"
+
+      view
+      |> form("#paste-form", paste: %{text: text, tags: "Code, big ideas"})
+      |> render_submit()
+
+      assert_push_event(view, "clear-input", %{id: "paste-input"})
+      assert_push_event(view, "js-exec", %{id: "paste-dialog", attr: "data-close"})
+
+      [item] = Items.list_items()
+      assert item.kind == "note"
+      assert item.body == text
+      assert item.title == "def run do"
+      assert item.tags == ["code", "big-ideas"]
+      assert has_element?(view, "#items-#{item.id}", "def run do")
+    end
+
+    test "keeps the window open when there is nothing to save", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/")
+      view |> form("#paste-form", paste: %{text: " \n "}) |> render_submit()
+
+      assert has_element?(view, "#flash-error")
+      refute_push_event(view, "js-exec", %{})
+      assert Items.list_items() == []
+    end
+  end
+
+  describe "viewing an item in full" do
+    test "shows a note's complete text as it was saved", %{conn: conn} do
+      text = String.duplicate("long ", 100) <> "\n\n\n    indented\tline"
+      {:ok, item} = Items.create_note(text)
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      refute has_element?(view, "#view-dialog")
+      view |> element("#view-#{item.id}") |> render_click()
+
+      shown = view |> render() |> LazyHTML.from_fragment() |> LazyHTML.query("#view-body")
+      assert LazyHTML.text(shown) == text
+
+      view |> element("#view-dialog") |> render_hook("close_view")
+      refute has_element?(view, "#view-dialog")
+    end
+
+    test "shows a link's complete address", %{conn: conn} do
+      stub_page(page_html("Long link"))
+      url = "https://example.com/?q=" <> String.duplicate("abc", 100)
+      {:ok, item} = Items.create_link(url)
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      view |> element("#view-#{item.id}") |> render_click()
+      assert has_element?(view, "#view-url a[href='#{url}']", url)
+    end
+
+    test "closes when the item is deleted elsewhere", %{conn: conn} do
+      {:ok, item} = Items.create_note("Short lived")
+      {:ok, view, _html} = live(conn, ~p"/")
+      view |> element("#view-#{item.id}") |> render_click()
+      assert has_element?(view, "#view-dialog")
+
+      {:ok, _} = Items.delete_item(item)
+      refute has_element?(view, "#view-dialog")
+    end
+  end
+
   test "deletes an item", %{conn: conn} do
     {:ok, note} = Items.create_note("Delete me")
     {:ok, view, _html} = live(conn, ~p"/")

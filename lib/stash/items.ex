@@ -147,18 +147,19 @@ defmodule Stash.Items do
   ## Saving
 
   @doc """
-  Saves a note. The first line becomes its title.
+  Saves a note. The first line with text becomes its title.
 
-  Options: `:description`, the person's own description of the item.
+  Options: `:description`, the person's own description of the item;
+  `:verbatim`, true to keep whitespace around the text.
   """
   def create_note(text, tags \\ [], opts \\ []) do
-    text = String.trim(text)
-    title = text |> String.split("\n", parts: 2) |> hd() |> String.slice(0, 120)
+    trimmed = String.trim(text)
+    title = trimmed |> String.split("\n", parts: 2) |> hd() |> String.slice(0, 120)
 
     %Item{}
     |> Item.changeset(%{
       kind: "note",
-      body: text,
+      body: if(opts[:verbatim], do: text, else: trimmed),
       title: title,
       tags: normalize_tags(tags),
       user_description: clean_description(opts[:description])

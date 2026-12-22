@@ -18,6 +18,8 @@ defmodule StashWeb.ItemsLive do
      |> assign(:capture_form, capture_form())
      |> assign(:capture_details?, false)
      |> assign(:capture_draft, new_draft())
+     |> assign(:paste_form, to_form(%{"text" => "", "tags" => ""}, as: :paste))
+     |> assign(:viewing, nil)
      |> assign(:upload_form, to_form(%{}, as: :upload))
      |> assign(:editing_id, nil)
      |> assign(:edit_draft, nil)
@@ -110,6 +112,27 @@ defmodule StashWeb.ItemsLive do
     end
   end
 
+  def handle_event("save_paste", %{"paste" => params}, socket) do
+    case Capture.save_verbatim(params["text"] || "", Items.normalize_tags(params["tags"])) do
+      {:ok, _item} ->
+        {:noreply,
+         socket
+         |> push_event("clear-input", %{id: "paste-input"})
+         |> push_event("clear-input", %{id: "paste-tags"})
+         |> push_event("js-exec", %{id: "paste-dialog", attr: "data-close"})
+         |> load_items()}
+
+      {:error, :empty} ->
+        {:noreply, put_flash(socket, :error, "There is no text to save yet.")}
+
+      {:error, {:duplicate, item}} ->
+        {:noreply, put_flash(socket, :info, "Already saved: #{item.title}")}
+
+      {:error, %Ecto.Changeset{} = changeset} ->
+        {:noreply, put_flash(socket, :error, "Could not save: #{changeset_error(changeset)}")}
+    end
+  end
+
   def handle_event("toggle_capture_details", _params, socket) do
     # Closing throws the details away so nothing is applied unseen.
     {:noreply,
@@ -132,6 +155,14 @@ defmodule StashWeb.ItemsLive do
   def handle_event("search", %{"search" => %{"q" => q}}, socket) do
     {:noreply, push_patch(socket, to: filter_path(socket.assigns.filters, q: q), replace: true)}
   end
+
+  ## Viewing in full
+
+  def handle_event("view", %{"id" => id}, socket) do
+    {:noreply, assign(socket, :viewing, Items.get_item(id))}
+  end
+
+  def handle_event("close_view", _params, socket), do: {:noreply, assign(socket, :viewing, nil)}
 
   ## Editing
 
@@ -304,8 +335,8 @@ defmodule StashWeb.ItemsLive do
   defp upload_details(_assigns), do: {[], []}
 
   @impl true
-  def handle_info({event, %Item{}}, socket) when event in [:item_saved, :item_deleted] do
-    {:noreply, load_items(socket)}
+  def handle_info({event, %Item{} = item}, socket) when event in [:item_saved, :item_deleted] do
+    {:noreply, socket |> refresh_viewing(event, item) |> load_items()}
   end
 
   # Re-insert only the downloading item so its progress bar moves.
@@ -317,6 +348,17 @@ defmodule StashWeb.ItemsLive do
       nil -> {:noreply, socket}
     end
   end
+
+  # Keeps the open view dialog in step with changes to its item.
+  defp refresh_viewing(
+         %{assigns: %{viewing: %Item{id: id}}} = socket,
+         event,
+         %Item{id: id} = item
+       ) do
+    assign(socket, :viewing, if(event == :item_saved, do: item))
+  end
+
+  defp refresh_viewing(socket, _event, _item), do: socket
 
   # Everything the phone dialog shows. `address` picks one of several
   # network addresses; the first (most likely) is used otherwise.
@@ -355,6 +397,8 @@ defmodule StashWeb.ItemsLive do
       </:actions>
 
       <.phone_dialog :if={@phone} phone={@phone} />
+      <.paste_dialog form={@paste_form} />
+      <.view_dialog :if={@viewing} item={@viewing} />
 
       <div
         id="stash"
@@ -429,7 +473,15 @@ defmodule StashWeb.ItemsLive do
               <.icon name="hero-arrow-up-tray" class="size-4" /> Add files
             </label>
             <.live_file_input upload={@uploads.files} class="sr-only" />
-            <span>or drop them anywhere on this page</span>
+            <button
+              type="button"
+              id="paste-button"
+              phx-click={open_paste()}
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-field border border-base-300 px-3 py-1.5 font-medium text-base-content/80 transition hover:border-base-content/30 hover:bg-base-200 active:scale-[0.98]"
+            >
+              <.icon name="hero-clipboard-document" class="size-4" /> Paste text
+            </button>
+            <span>or drop files on this page</span>
             <button
               type="button"
               id="capture-details-toggle"
@@ -629,6 +681,17 @@ defmodule StashWeb.ItemsLive do
               class="rounded p-1.5 text-base-content/50 hover:bg-base-200 hover:text-base-content"
             >
               <.icon name="hero-arrow-path" class="size-4" />
+            </button>
+            <button
+              type="button"
+              id={"view-#{@item.id}"}
+              phx-click={JS.push_focus() |> JS.push("view")}
+              phx-value-id={@item.id}
+              title="View in full"
+              aria-label="View in full"
+              class="rounded p-1.5 text-base-content/50 hover:bg-base-200 hover:text-base-content"
+            >
+              <.icon name="hero-eye" class="size-4" />
             </button>
             <button
               :if={!@edit}
@@ -966,6 +1029,276 @@ defmodule StashWeb.ItemsLive do
     """
   end
 
+  attr :form, :any, required: true
+
+  # A window-sized place for long text. It is always on the page and is shown
+  # and hidden in the browser, so closing it or losing the connection doesn't
+  # throw away what was pasted. The server only sees the text on save.
+  defp paste_dialog(assigns) do
+    ~H"""
+    <div
+      id="paste-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="paste-dialog-title"
+      phx-hook=".Dialog"
+      data-close={close_paste()}
+      class="fixed inset-0 z-50 hidden bg-base-100"
+    >
+      <.focus_wrap id="paste-dialog-focus" class="flex min-h-0 flex-1 flex-col">
+        <.form
+          for={@form}
+          id="paste-form"
+          phx-submit="save_paste"
+          class="flex min-h-0 flex-1 flex-col gap-3 p-4 sm:p-6"
+        >
+          <div class="flex items-start justify-between gap-4">
+            <div>
+              <h2 id="paste-dialog-title" class="text-lg font-semibold tracking-tight">
+                Paste text
+              </h2>
+              <p class="text-sm text-base-content/60">
+                Saved exactly as it is, with every space and line break.
+              </p>
+            </div>
+            <button
+              type="button"
+              id="paste-close"
+              phx-click={close_paste()}
+              aria-label="Close"
+              class="-m-1.5 cursor-pointer rounded-full p-1.5 text-base-content/50 transition hover:bg-base-200 hover:text-base-content"
+            >
+              <.icon name="hero-x-mark" class="size-5" />
+            </button>
+          </div>
+
+          <div
+            id="paste-text-field"
+            phx-update="ignore"
+            class="min-h-0 flex-1 [&_.fieldset]:mb-0 [&_.fieldset]:block [&_.fieldset]:h-full [&_label]:block [&_label]:h-full"
+          >
+            <.input
+              field={@form[:text]}
+              id="paste-input"
+              type="textarea"
+              aria-label="Text to save"
+              placeholder="Paste or type here"
+              required
+              spellcheck="false"
+              class="block size-full resize-none whitespace-pre-wrap rounded-field border border-base-300 bg-base-100 p-4 font-mono text-base leading-relaxed shadow-sm outline-none transition [tab-size:4] placeholder:text-base-content/40 focus:border-primary focus:ring-4 focus:ring-primary/15 sm:text-sm"
+            />
+          </div>
+
+          <div class="flex items-center gap-2">
+            <div id="paste-tags-field" phx-update="ignore" class="min-w-0 flex-1 [&_.fieldset]:mb-0">
+              <.input
+                field={@form[:tags]}
+                id="paste-tags"
+                aria-label="Tags, separated by commas"
+                placeholder="Tags, separated by commas"
+                autocomplete="off"
+                class="w-full max-w-md rounded-field border border-base-300 bg-base-100 px-3 py-2.5 text-base outline-none transition placeholder:text-base-content/40 focus:border-primary focus:ring-4 focus:ring-primary/15 sm:text-sm"
+              />
+            </div>
+            <span class="hidden text-xs text-base-content/50 sm:inline">Ctrl+Enter to save</span>
+            <button
+              type="submit"
+              id="paste-submit"
+              class="cursor-pointer rounded-field bg-primary px-5 py-2.5 font-medium text-primary-content shadow-sm transition hover:brightness-110 active:scale-[0.98] phx-submit-loading:opacity-60"
+            >
+              Save
+            </button>
+          </div>
+        </.form>
+      </.focus_wrap>
+    </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".Dialog">
+      export default {
+        mounted() {
+          // Listens before LiveView does, so Escape closes only this dialog and
+          // doesn't also cancel an edit on the page behind it.
+          this.onKeydown = e => {
+            if (this.el.getClientRects().length === 0) return
+
+            if (e.key === "Escape") {
+              e.preventDefault()
+              e.stopImmediatePropagation()
+              this.js().exec(this.el.dataset.close)
+            } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+              const form = this.el.querySelector("form")
+              if (form) {
+                e.preventDefault()
+                form.requestSubmit()
+              }
+            }
+          }
+          window.addEventListener("keydown", this.onKeydown, true)
+        },
+        destroyed() {
+          window.removeEventListener("keydown", this.onKeydown, true)
+        }
+      }
+    </script>
+    """
+  end
+
+  defp open_paste do
+    JS.push_focus()
+    |> JS.show(
+      to: "#paste-dialog",
+      display: "flex",
+      transition: {"ease-out duration-200", "opacity-0", "opacity-100"}
+    )
+    |> JS.focus(to: "#paste-input")
+  end
+
+  defp close_paste do
+    JS.hide(
+      to: "#paste-dialog",
+      transition: {"ease-in duration-150", "opacity-100", "opacity-0"},
+      time: 150
+    )
+    |> JS.pop_focus()
+  end
+
+  attr :item, Item, required: true
+
+  # Everything about one item in full, where the list cuts it short.
+  defp view_dialog(assigns) do
+    ~H"""
+    <div
+      id="view-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="view-dialog-title"
+      phx-hook=".Dialog"
+      data-close={close_view()}
+      class="fixed inset-0 z-50 flex items-end justify-center p-4 sm:items-center"
+    >
+      <div
+        class="absolute inset-0 bg-base-content/25 backdrop-blur-[2px]"
+        phx-click={close_view()}
+        phx-mounted={JS.transition({"ease-out duration-200", "opacity-0", "opacity-100"})}
+        aria-hidden="true"
+      />
+      <.focus_wrap
+        id="view-dialog-focus"
+        class="relative flex max-h-full w-full max-w-3xl flex-col rounded-box border border-base-300 bg-base-100 shadow-2xl"
+        phx-mounted={
+          JS.transition(
+            {"ease-out duration-200", "opacity-0 translate-y-3 sm:scale-95",
+             "opacity-100 translate-y-0 sm:scale-100"}
+          )
+        }
+      >
+        <div class="flex items-start justify-between gap-4 border-b border-base-300 p-5">
+          <div class="min-w-0">
+            <h2
+              id="view-dialog-title"
+              class="line-clamp-3 text-lg font-semibold leading-snug tracking-tight [overflow-wrap:anywhere]"
+            >
+              {@item.title}
+            </h2>
+            <p class="mt-0.5 text-xs text-base-content/55">{source(@item)}</p>
+          </div>
+          <button
+            type="button"
+            id="view-close"
+            phx-click={close_view()}
+            aria-label="Close"
+            class="-m-1.5 cursor-pointer rounded-full p-1.5 text-base-content/50 transition hover:bg-base-200 hover:text-base-content"
+          >
+            <.icon name="hero-x-mark" class="size-5" />
+          </button>
+        </div>
+
+        <div
+          id="view-content"
+          tabindex="0"
+          class="min-h-0 space-y-5 overflow-y-auto overscroll-contain p-5 outline-none"
+        >
+          <.view_section :if={@item.kind == "link"} id="view-url" label="Link" text={@item.url}>
+            <a
+              href={@item.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="text-sm underline decoration-base-content/30 underline-offset-2 transition [overflow-wrap:anywhere] hover:decoration-base-content"
+            >{@item.url}</a>
+          </.view_section>
+          <.view_section
+            :if={@item.user_description}
+            id="view-user-description"
+            label="Your description"
+            text={@item.user_description}
+          />
+          <.view_section
+            :if={@item.description}
+            id="view-description"
+            label="From the page"
+            text={@item.description}
+          />
+          <.view_section
+            :if={@item.body}
+            id="view-body"
+            label={body_label(@item)}
+            text={@item.body}
+            mono
+          />
+          <a
+            :if={@item.kind == "file"}
+            id="view-open-file"
+            href={href(@item)}
+            target="_blank"
+            class="inline-flex items-center gap-1.5 rounded-field border border-base-300 px-3 py-1.5 text-sm font-medium transition hover:border-primary active:scale-[0.98]"
+          >
+            <.icon name="hero-arrow-top-right-on-square" class="size-4" /> Open file
+          </a>
+        </div>
+      </.focus_wrap>
+    </div>
+    """
+  end
+
+  defp body_label(%Item{kind: "file"}), do: "Text in this file"
+  defp body_label(%Item{kind: "link"}), do: "Text on the page"
+  defp body_label(_), do: "Text"
+
+  defp close_view, do: JS.push("close_view") |> JS.pop_focus()
+
+  attr :id, :string, required: true
+  attr :label, :string, required: true
+  attr :text, :string, required: true
+  attr :mono, :boolean, default: false
+  slot :inner_block, doc: "shown instead of the plain text"
+
+  defp view_section(assigns) do
+    ~H"""
+    <section>
+      <div class="mb-1.5 flex items-center justify-between gap-3">
+        <h3 class="text-xs font-medium text-base-content/55">{@label}</h3>
+        <button
+          type="button"
+          id={"#{@id}-copy"}
+          phx-hook=".CopyText"
+          data-target={@id}
+          class="cursor-pointer rounded-field border border-base-300 px-2.5 py-1 text-xs font-medium transition hover:border-primary active:scale-95"
+        >
+          <span data-label>Copy</span>
+        </button>
+      </div>
+      <%!-- No whitespace may be added around the text: it is shown, and copied, as is --%>
+      <div
+        id={@id}
+        phx-no-format
+        class={[
+          "whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] [tab-size:4]",
+          @mono && "rounded-field bg-base-200/60 p-3 font-mono"
+        ]}
+      ><%= if @inner_block != [] do %>{render_slot(@inner_block)}<% else %>{@text}<% end %></div>
+    </section>
+    """
+  end
+
   attr :phone, :map, required: true
 
   defp phone_dialog(assigns) do
@@ -1109,13 +1442,15 @@ defmodule StashWeb.ItemsLive do
       export default {
         mounted() {
           this.el.addEventListener("click", async () => {
-            const input = document.getElementById(this.el.dataset.target)
+            // An input, or any element whose text is copied
+            const target = document.getElementById(this.el.dataset.target)
             const label = this.el.querySelector("[data-label]")
             try {
-              await navigator.clipboard.writeText(input.value)
+              await navigator.clipboard.writeText(target.value ?? target.textContent)
             } catch (_e) {
               // Plain http on another device: the Clipboard API isn't available
-              input.select()
+              if (target.select) target.select()
+              else window.getSelection().selectAllChildren(target)
               document.execCommand("copy")
             }
             label.textContent = "Copied"
@@ -1260,7 +1595,7 @@ defmodule StashWeb.ItemsLive do
   defp preview(%Item{kind: "link", description: description}), do: description
 
   defp preview(%Item{kind: "note", body: body}) do
-    case String.split(body || "", "\n", parts: 2) do
+    case (body || "") |> String.trim_leading() |> String.split("\n", parts: 2) do
       [_title, rest] -> blank(rest)
       _ -> nil
     end
