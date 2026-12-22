@@ -219,6 +219,29 @@ defmodule Stash.ItemsTest do
       assert %{user_description: [_]} = errors_on(changeset)
     end
 
+    test "changes a note's text as given, with its title and search" do
+      {:ok, note} = Items.create_note("Old title\nold words", ["keep"])
+      {:ok, note} = Items.update_details(note, %{"body" => "\r\n  New title\r\n\tquokka \r\n"})
+
+      assert note.body == "\n  New title\n\tquokka \n"
+      assert note.title == "New title"
+      assert note.tags == ["keep"]
+      assert [_] = Items.list_items(q: "quokka")
+      assert [] = Items.list_items(q: "old words")
+
+      assert {:error, changeset} = Items.update_details(note, %{body: " \n "})
+      assert %{body: [_]} = errors_on(changeset)
+    end
+
+    test "never changes the text of links" do
+      stub_page(page_html("Page"))
+      {:ok, link} = Items.create_link("https://example.com/fixed")
+      link = Items.get_item!(link.id)
+
+      {:ok, updated} = Items.update_details(link, %{body: "other"})
+      assert {updated.body, updated.title} == {link.body, link.title}
+    end
+
     test "makes the description searchable" do
       {:ok, note} = Items.create_note("Plain title")
       {:ok, _} = Items.update_details(note, %{description: "remember the quokka"})

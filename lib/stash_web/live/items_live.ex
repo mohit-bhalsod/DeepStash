@@ -68,6 +68,15 @@ defmodule StashWeb.ItemsLive do
     %{description: description || "", tags: tags, query: ""}
   end
 
+  # A note's own text can be edited too; other kinds have no `body` in the draft.
+  defp edit_draft(%Item{kind: "note"} = item),
+    do: item.user_description |> new_draft(item.tags) |> Map.put(:body, item.body)
+
+  defp edit_draft(item), do: new_draft(item.user_description, item.tags)
+
+  defp put_body(draft, %{"body" => body}) when is_map_key(draft, :body), do: %{draft | body: body}
+  defp put_body(draft, _params), do: draft
+
   defp draft_tags(draft), do: Enum.uniq(draft.tags ++ Items.normalize_tags(draft.query))
 
   ## Saving
@@ -171,7 +180,7 @@ defmodule StashWeb.ItemsLive do
 
     {:noreply,
      socket
-     |> assign(editing_id: item.id, edit_draft: new_draft(item.user_description, item.tags))
+     |> assign(editing_id: item.id, edit_draft: edit_draft(item))
      |> load_items()}
   end
 
@@ -181,7 +190,10 @@ defmodule StashWeb.ItemsLive do
 
   def handle_event("edit_change", %{"details" => params}, socket) do
     update_edit_draft(socket, fn draft ->
-      %{draft | description: params["description"] || "", query: params["tag_query"] || ""}
+      put_body(
+        %{draft | description: params["description"] || "", query: params["tag_query"] || ""},
+        params
+      )
     end)
   end
 
@@ -191,13 +203,20 @@ defmodule StashWeb.ItemsLive do
     if draft do
       draft = %{draft | query: params["tag_query"] || ""}
 
-      {:ok, _} =
-        id
-        |> Items.get_item!()
-        |> Items.update_details(%{description: params["description"], tags: draft_tags(draft)})
-    end
+      attrs =
+        params |> Map.take(["description", "body"]) |> Map.put("tags", draft_tags(draft))
 
-    {:noreply, socket |> assign(editing_id: nil, edit_draft: nil) |> load_items()}
+      case id |> Items.get_item!() |> Items.update_details(attrs) do
+        {:ok, _item} ->
+          {:noreply, socket |> assign(editing_id: nil, edit_draft: nil) |> load_items()}
+
+        # The form stays open so nothing written is lost
+        {:error, changeset} ->
+          {:noreply, put_flash(socket, :error, "Could not save: #{edit_error(changeset)}")}
+      end
+    else
+      {:noreply, socket}
+    end
   end
 
   ## Picking tags (both in the capture details and when editing an item)
@@ -699,8 +718,8 @@ defmodule StashWeb.ItemsLive do
               id={"edit-#{@item.id}"}
               phx-click="edit"
               phx-value-id={@item.id}
-              title="Edit description and tags"
-              aria-label="Edit description and tags"
+              title={edit_label(@item)}
+              aria-label={edit_label(@item)}
               class="rounded p-1.5 text-base-content/50 hover:bg-base-200 hover:text-base-content"
             >
               <.icon name="hero-pencil-square" class="size-4" />
@@ -761,7 +780,7 @@ defmodule StashWeb.ItemsLive do
           <% end %>
         </p>
         <p
-          :if={!@item.snippet && preview(@item)}
+          :if={!@item.snippet && preview(@item) && !(@edit && @item.kind == "note")}
           class="line-clamp-3 whitespace-pre-line text-sm text-base-content/75"
         >
           {preview(@item)}
@@ -782,10 +801,22 @@ defmodule StashWeb.ItemsLive do
             )
           }
         >
+          <.input
+            :if={@item.kind == "note"}
+            field={@edit_form[:body]}
+            id={"body-input-#{@item.id}"}
+            type="textarea"
+            label="Text"
+            required
+            autofocus
+            spellcheck="false"
+            phx-debounce="300"
+            class="field-sizing-content max-h-[60vh] min-h-32 w-full resize-y whitespace-pre-wrap rounded-field border border-base-300 bg-base-100 px-3 py-2 font-mono text-sm leading-relaxed outline-none transition [tab-size:4] focus:border-primary focus:ring-4 focus:ring-primary/15"
+          />
           <.description_input
             field={@edit_form[:description]}
             id={"description-input-#{@item.id}"}
-            autofocus
+            autofocus={@item.kind != "note"}
           />
           <.tag_input
             id={"tags-#{@item.id}"}
@@ -1482,7 +1513,23 @@ defmodule StashWeb.ItemsLive do
   ## Helpers
 
   defp details_form(draft) do
-    to_form(%{"description" => draft.description, "tag_query" => draft.query}, as: :details)
+    to_form(
+      %{
+        "body" => draft[:body],
+        "description" => draft.description,
+        "tag_query" => draft.query
+      },
+      as: :details
+    )
+  end
+
+  defp edit_label(%Item{kind: "note"}), do: "Edit text, description and tags"
+  defp edit_label(_), do: "Edit description and tags"
+
+  defp edit_error(changeset) do
+    if changeset.errors[:body],
+      do: "a note needs some text",
+      else: changeset_error(changeset)
   end
 
   @max_suggestions 8

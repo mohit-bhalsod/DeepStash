@@ -245,6 +245,47 @@ defmodule StashWeb.ItemsLiveTest do
       assert has_element?(view, "#tags-#{note.id}-tag-fresh-one")
     end
 
+    test "changes a note's text and keeps its whitespace", %{conn: conn} do
+      {:ok, note} = Items.create_note("First\n    second", ["same"])
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      view |> element("#edit-#{note.id}") |> render_click()
+      assert has_element?(view, "#body-input-#{note.id}")
+
+      # Unsaved text survives other changes to the form
+      text = "  Changed\n\n\t\tthird  \n"
+      form = form(view, "#details-form-#{note.id}", details: %{body: text})
+      render_change(form)
+      view |> element("#tags-#{note.id}-remove-same") |> render_click()
+      view |> form("#details-form-#{note.id}") |> render_submit()
+
+      assert %{body: ^text, title: "Changed", tags: []} = Items.get_item!(note.id)
+      refute has_element?(view, "#details-form-#{note.id}")
+      assert has_element?(view, "#items-#{note.id} h2", "Changed")
+    end
+
+    test "keeps the form open when a note's text is emptied", %{conn: conn} do
+      {:ok, note} = Items.create_note("Something")
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      view |> element("#edit-#{note.id}") |> render_click()
+      view |> form("#details-form-#{note.id}", details: %{body: "  "}) |> render_submit()
+
+      assert has_element?(view, "#flash-error")
+      assert has_element?(view, "#details-form-#{note.id}")
+      assert Items.get_item!(note.id).body == "Something"
+    end
+
+    test "offers no text to edit on a link", %{conn: conn} do
+      stub_page(page_html("Page"))
+      {:ok, link} = Items.create_link("https://example.com/fixed")
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      view |> element("#edit-#{link.id}") |> render_click()
+      assert has_element?(view, "#details-form-#{link.id}")
+      refute has_element?(view, "#body-input-#{link.id}")
+    end
+
     test "cancel leaves the item as it was", %{conn: conn} do
       {:ok, note} = Items.create_note("Keep me", ["same"], description: "unchanged")
       {:ok, view, _html} = live(conn, ~p"/")
